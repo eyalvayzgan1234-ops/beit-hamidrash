@@ -1067,6 +1067,186 @@ function togglePinItem(item){
   return true;
 }
 
+/* ---------- Reading Mode ("מצב קריאה" רציף עם מפרש קצר בלבד) ---------- */
+const READING_MODE_KEY="bm-reading-mode-v1";
+let readingMode=false;
+try{readingMode=localStorage.getItem(READING_MODE_KEY)==="1";}catch{}
+let readingOpenVerse=0;
+let readingShortSeq=0;
+const readingShortCache=new Map();
+
+function setReadingMode(val){
+  readingMode=Boolean(val);
+  readingOpenVerse=0;
+  try{localStorage.setItem(READING_MODE_KEY,readingMode?"1":"0");}catch{}
+}
+
+function getShortCommentatorTarget(info){
+  const kind=info?.part?.kind||"";
+  if(kind==="mishnah"){
+    return {coreId:"bartenura",label:"ברטנורא",re:/ברטנורא/};
+  }
+  if(kind==="yerushalmi"){
+    return {coreId:null,label:"פני משה",re:/פני משה/};
+  }
+  return {coreId:"rashi",label:"רש״י",re:/^רש["״]י|רש["״]י/};
+}
+
+async function fetchShortCommentaryForVerse(info,vNum){
+  const target=getShortCommentatorTarget(info);
+  const cacheKey=info.part.id+":"+info.chapter+":"+vNum+":"+(target.coreId||target.label);
+  if(readingShortCache.has(cacheKey))return readingShortCache.get(cacheKey);
+
+  const unitInfo={...info,verse:vNum};
+  const matchItem=item=>Boolean(item&&((target.coreId&&item.coreId===target.coreId)||target.re.test(String(item.title||""))));
+
+  // 1. ניסיון מהיר מהמאגר המקומי (אם קיים)
+  let chunk=corpusCache.get(info.part.id)||null;
+  if(!chunk){
+    const file=info.part.file||CORPUS_CATALOG.tanakh?.[info.part.id];
+    if(file){
+      try{chunk=await loadCorpus(info.part.id,file);}catch{}
+    }
+  }
+  if(chunk){
+    const part=extractLocalCommentaryPartition(unitInfo,chunk);
+    const hit=part.coreDirect.find(matchItem)||part.extraDirect.find(matchItem)||part.corePage.find(matchItem)||part.extraPage.find(matchItem);
+    if(hit?.paragraphs?.length){
+      const out={title:target.label,paragraphs:hit.paragraphs};
+      readingShortCache.set(cacheKey,out);
+      return out;
+    }
+  }
+
+  // 2. שליפה ישירה ומהירה מספריא (למשל בגרסת הענן או כשהקובץ המקומי אינו קיים)
+  if(typeof SefariaService!=="undefined"&&!info.book?.sample){
+    // בדיקת מטמון prefetched קיים
+    const prefHit=SefariaService.getPrefetchedCoreForUnit(unitInfo).find(matchItem);
+    if(prefHit?.paragraphs?.length){
+      const out={title:target.label,paragraphs:prefHit.paragraphs};
+      readingShortCache.set(cacheKey,out);
+      return out;
+    }
+    // לתנ״ך ולמשנה: שליפת הפרק כולו של רש״י/ברטנורא בבקשה אחת מהירה
+    const kind=info.part.kind||"";
+    if((!kind||kind==="mishnah")&&target.coreId&&typeof COMMENTATOR_DATA!=="undefined"){
+      const cType=COMMENTATOR_DATA.getCorpusType(unitInfo);
+      const coreObj=COMMENTATOR_DATA.getCoreList(cType).find(x=>x.id===target.coreId);
+      if(coreObj){
+        try{
+          await SefariaService.prefetchCoreForChapter(unitInfo,[coreObj]);
+          const hitAfter=SefariaService.getPrefetchedCoreForUnit(unitInfo).find(matchItem);
+          if(hitAfter?.paragraphs?.length){
+            const out={title:target.label,paragraphs:hitAfter.paragraphs};
+            readingShortCache.set(cacheKey,out);
+            return out;
+          }
+        }catch{}
+      }
+    }
+    // לבבלי/ירושלמי או כגיבוי: שליפה מקישורי הקטע
+    try{
+      const {directGroups,pageGroups}=await SefariaService.fetchCommentaryGroups(unitInfo);
+      let grp=directGroups.find(g=>target.re.test(String(g.title||"")));
+      if(!grp&&kind==="yerushalmi"&&directGroups.length)grp=directGroups[0];
+      if(grp){
+        const res=await SefariaService.fetchGroupParagraphs(grp);
+        if(res?.paragraphs?.length){
+          const out={title:kind==="yerushalmi"?stripEmojis(grp.title||target.label):target.label,paragraphs:res.paragraphs};
+          readingShortCache.set(cacheKey,out);
+          return out;
+        }
+      }
+      const pageGrp=pageGroups.find(g=>target.re.test(String(g.title||"")));
+      if(pageGrp){
+        const res=await SefariaService.fetchGroupParagraphs(pageGrp);
+        if(res?.paragraphs?.length){
+          const activeNorm=normalizeHebrew(displayText(info.verses[vNum-1]||""));
+          const allNorm=info.verses.map(v=>normalizeHebrew(displayText(v)));
+          const matched=res.paragraphs.filter(p=>SefariaService.matchParagraphToSentence(p,activeNorm,allNorm,vNum-1).matched);
+          const chosen=matched.length?matched:res.paragraphs.slice(0,2);
+          const out={title:target.label,paragraphs:chosen};
+          readingShortCache.set(cacheKey,out);
+          return out;
+        }
+      }
+    }catch{}
+  }
+
+  const emptyOut={title:target.label,paragraphs:[]};
+  readingShortCache.set(cacheKey,emptyOut);
+  return emptyOut;
+}
+
+function renderReadingInlineBox(info,vNum){
+  document.querySelectorAll(".reading-inline-box").forEach(el=>el.remove());
+  if(!readingMode||!vNum||!info)return;
+  const unitEl=document.querySelector(`.verse-unit[data-verse="${vNum}"]`);
+  if(!unitEl)return;
+
+  const seq=++readingShortSeq;
+  const target=getShortCommentatorTarget(info);
+  const coord=info.part.coords?.[info.chapter-1]?.[vNum-1];
+  const uLabel=coord?"הלכה "+heb(coord[0]+1)+" · קטע "+heb(coord[1]+1):unitName(info)+" "+heb(vNum);
+
+  const box=node("div","reading-inline-box");
+  box.setAttribute("role","region");
+  box.setAttribute("aria-label",target.label+" על "+uLabel);
+
+  const head=node("div","reading-inline-head");
+  const titleSide=node("div","reading-inline-title");
+  const nameEl=node("strong","",target.label);
+  titleSide.append(nameEl,node("span","reading-inline-ref","· "+uLabel));
+
+  const actSide=node("div","reading-inline-actions");
+  const toStudyBtn=button("(לעיון)","reading-to-study-link",()=>{
+    const targetHash=readUrl(info.part.id,info.chapter,vNum)+"/commentary";
+    setReadingMode(false);
+    panelClosed=false;
+    focusMode=false;
+    panelTab="c";
+    if(location.hash===targetHash){
+      active={...info,verse:vNum,hasExplicitVerse:true,commentary:true,discussion:false,innovations:false};
+      updatePanel();
+    }else{
+      location.hash=targetHash;
+    }
+  });
+  toStudyBtn.title="סגירת מצב קריאה וחזרה למסך העיון על קטע זה";
+  const closeBtn=button("×","reading-inline-close",()=>{
+    readingOpenVerse=0;
+    updatePanel();
+  });
+  closeBtn.setAttribute("aria-label","סגירת תיבת המפרש");
+  actSide.append(toStudyBtn,closeBtn);
+  head.append(titleSide,actSide);
+
+  const body=node("div","reading-inline-body");
+  body.append(node("p","reading-inline-status","טוען "+target.label+"…"));
+  box.append(head,body);
+  unitEl.append(box);
+
+  fetchShortCommentaryForVerse(info,vNum).then(res=>{
+    if(seq!==readingShortSeq||!readingMode||readingOpenVerse!==vNum)return;
+    nameEl.textContent=res.title||target.label;
+    body.replaceChildren();
+    if(!res.paragraphs.length){
+      body.append(node("p","reading-inline-status","אין פירוש "+target.label+" על קטע זה."));
+      return;
+    }
+    for(const p of res.paragraphs){
+      const text=typeof p==="string"?p:p.text;
+      const dhEnd=typeof p==="string"?0:(p.dhEnd||p.explicitDhEnd||0);
+      body.append(typeof SefariaService!=="undefined"
+        ? SefariaService.buildParagraphElement(text,dhEnd,true)
+        : node("p","commentary-text",text));
+    }
+  }).catch(()=>{
+    if(seq!==readingShortSeq||!readingMode)return;
+    body.replaceChildren(node("p","reading-inline-status","לא ניתן לטעון כרגע את "+target.label+"."));
+  });
+}
+
 /* ---------- Clean Learner Mode (Spoiler-Free) ---------- */
 const CLEAN_LEARNER_KEY="bm-clean-learner-v1";
 let cleanLearnerMode=false;
@@ -1362,6 +1542,21 @@ function reader(info){
     setMarkButtonVisual(markBtn,isDone);
     tools.append(markBtn);
   }
+  const readModeBtn=button(readingMode?"מצב קריאה · פעיל":"מצב קריאה","outline reading-mode-btn"+(readingMode?" is-active":""),()=>{
+    setReadingMode(!readingMode);
+    if(!readingMode){
+      panelClosed=false;
+      if(active&&!active.verse&&active.verses?.length){
+        location.hash=readUrl(active.part.id,active.chapter,1)+"/"+tabRoute();
+        return;
+      }
+    }
+    updatePanel();
+  });
+  readModeBtn.id="readingModeBtn";
+  readModeBtn.setAttribute("aria-pressed",String(readingMode));
+  readModeBtn.title="מעבר בין תצוגת קריאה רציפה לבין מסך העיון";
+  tools.append(readModeBtn);
   if(!info.book.sample){
     tools.append(button(info.part.kind==="bavli"?"בחירת דף":"בחירת פרק","outline",()=>chapterPicker(info)));
     if(!info.part.kind)tools.append(button(showCantillation?"הסתרת טעמים":"הצגת טעמים","outline",()=>{showCantillation=!showCantillation;render(true);}));
@@ -1423,11 +1618,17 @@ function reader(info){
     a.append(node("sup","",coord?label:heb(vNum)),document.createTextNode(displayText(v)));
     a.addEventListener("click",ev=>{
       ev.preventDefault();
+      if(readingMode){
+        readingOpenVerse=readingOpenVerse===vNum?0:vNum;
+        updatePanel();
+        return;
+      }
       panelClosed=false;
       location.hash=readUrl(info.part.id,info.chapter,vNum)+"/"+tabRoute();
     });
     a.addEventListener("dblclick",ev=>{
       ev.preventDefault();
+      if(readingMode)return;
       window.getSelection?.()?.removeAllRanges?.();
       enterFocusForVerse(vNum);
     });
@@ -1441,7 +1642,9 @@ function reader(info){
     }
     unit.append(actions);verses.append(unit);
   });
-  page.append(verses,node("div","read-hint","לחיצה על פסוק או קטע פותחת אותו בחלון הלימוד · לחיצה כפולה פותחת מצב מיקוד על כל המסך."));
+  const hintEl=node("div","read-hint","לחיצה על פסוק או קטע פותחת אותו בחלון הלימוד · לחיצה כפולה פותחת מצב מיקוד על כל המסך.");
+  hintEl.id="readHint";
+  page.append(verses,hintEl);
   const source=info.part.metaByChapter?.[info.chapter-1]||corpusCache.get(info.part.id)?.meta;
   if(source){const credit=node("div","source-credit");credit.append(metadataLine(source));page.append(credit);}
   layout.append(page);w.append(layout);return w;
@@ -3418,7 +3621,7 @@ function renderChidushimTab(panel){
 function updateReopenToolButton(){
   const tools=$("readerTools");if(!tools)return;
   const existing=$("reopenStudyBtn");
-  const needReopen=active?.view==="read"&&(panelClosed||!active.verse);
+  const needReopen=active?.view==="read"&&!readingMode&&(panelClosed||!active.verse);
   if(needReopen&&!existing){
     const b=button("פתיחת חלון לימוד","outline",()=>{
       panelClosed=false;
@@ -3437,6 +3640,38 @@ function updatePanel(){
   const layout=$("readLayout");if(!layout)return;
   const oldPanel=$("studyPanel");if(oldPanel)oldPanel.remove();
   const oldFocus=$("focusVerseBar");if(oldFocus)oldFocus.remove();
+  document.querySelectorAll(".reading-inline-box").forEach(el=>el.remove());
+
+  const rmBtn=$("readingModeBtn");
+  if(rmBtn){
+    rmBtn.textContent=readingMode?"מצב קריאה · פעיל":"מצב קריאה";
+    rmBtn.classList.toggle("is-active",readingMode);
+    rmBtn.setAttribute("aria-pressed",String(readingMode));
+  }
+  const hintEl=$("readHint");
+  if(hintEl){
+    hintEl.textContent=readingMode
+      ? "מצב קריאה רציף · לחצו על פסוק או קטע להצגת המפרש הקצר מתחתיו, או על (לעיון) לחזרה למסך העיון."
+      : "לחיצה על פסוק או קטע פותחת אותו בחלון הלימוד · לחיצה כפולה פותחת מצב מיקוד על כל המסך.";
+  }
+
+  layout.classList.toggle("reading-mode",readingMode);
+
+  if(readingMode){
+    focusMode=false;
+    layout.classList.remove("with-panel","focus-mode");
+    document.querySelectorAll(".verse-unit").forEach((u,i)=>{
+      u.classList.remove("is-selected");
+      u.classList.toggle("is-reading-open",readingOpenVerse===i+1);
+      const vLink=u.querySelector(".verse");
+      if(vLink)vLink.classList.remove("selected");
+    });
+    updateReopenToolButton();
+    if(readingOpenVerse>0&&active){
+      renderReadingInlineBox(active,readingOpenVerse);
+    }
+    return;
+  }
 
   const hasOpenPanel=Boolean(active?.verse&&!panelClosed);
   if(!hasOpenPanel)focusMode=false;
@@ -3445,6 +3680,7 @@ function updatePanel(){
   layout.classList.toggle("focus-mode",hasOpenPanel&&focusMode);
 
   document.querySelectorAll(".verse-unit").forEach((u,i)=>{
+    u.classList.remove("is-reading-open");
     const sel=hasOpenPanel&&active.verse===i+1;
     u.classList.toggle("is-selected",sel);
     const vLink=u.querySelector(".verse");
@@ -3679,8 +3915,11 @@ function render(keepScroll=false){
   const viewKey=info.view==="read"?["read",info.part.id,info.chapter].join("/"):info.view;
   const same=viewKey===lastView;
   if(info.view==="read"){
-    if(!same)focusMode=false;
+    if(!same){focusMode=false;readingOpenVerse=0;}
     if(info.hasExplicitVerse&&info.verse>0)panelClosed=false;
+    if(info.focusId||info.discussion||info.innovations){
+      if(readingMode)setReadingMode(false);
+    }
     if(info.focusId)pendingFocusItemId=info.focusId;
     if(!same||keepScroll){$("app").replaceChildren(reader(info));}
     if(info.commentary)panelTab="c";
