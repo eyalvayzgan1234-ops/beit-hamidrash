@@ -4354,6 +4354,49 @@ dialog.personal-area-dialog {
   border-radius: 12px;
   background: var(--paper);
   border: 1px solid var(--line);
+  width: 100%;
+  text-align: right;
+  font: inherit;
+  transition: transform 0.14s, border-color 0.14s, background 0.14s, box-shadow 0.14s;
+}
+
+.tracker-overview-card.is-clickable {
+  cursor: pointer;
+}
+
+.tracker-overview-card.is-clickable:hover {
+  transform: translateY(-2px);
+  border-color: var(--gold);
+  background: #FCF9F2;
+  box-shadow: 0 6px 16px rgba(21, 43, 71, 0.08);
+}
+
+.tracker-overview-card.is-active {
+  background: #FFFFFF;
+  border: 2px solid var(--primary);
+  box-shadow: 0 8px 20px rgba(21, 43, 71, 0.12);
+}
+
+.tracker-overview-card.is-clickable:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+.tracker-selected-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 8px 0 12px;
+}
+
+.tracker-selected-head .personal-sub-title {
+  margin: 0;
+}
+
+.tracker-tanakh-switch {
+  margin-bottom: 0;
 }
 
 .tracker-overview-card.has-progress {

@@ -338,12 +338,49 @@ const StudyCalendar = (() => {
     return [...set].sort((a, b) => a - b);
   }
 
+  const TORAH_BOOK_TOTAL_CHAPTERS = {
+    Genesis: 50,
+    Exodus: 40,
+    Leviticus: 27,
+    Numbers: 36,
+    Deuteronomy: 34
+  };
+
+  const TORAH_BOOK_NAMES = {
+    Genesis: "בראשית",
+    Exodus: "שמות",
+    Leviticus: "ויקרא",
+    Numbers: "במדבר",
+    Deuteronomy: "דברים"
+  };
+
+  function getAllParashot() {
+    return PARASHOT.map((p, idx) => {
+      const next = PARASHOT[idx + 1];
+      const startCh = p.chapter;
+      let endCh;
+      if (next && next.bookId === p.bookId) {
+        endCh = next.verse === 1 ? Math.max(startCh, next.chapter - 1) : next.chapter;
+      } else {
+        endCh = TORAH_BOOK_TOTAL_CHAPTERS[p.bookId] || startCh;
+      }
+      const chapters = [];
+      for (let c = startCh; c <= endCh; c++) chapters.push(c);
+      return {
+        ...p,
+        bookName: TORAH_BOOK_NAMES[p.bookId] || p.bookId,
+        chapters
+      };
+    });
+  }
+
   return {
     getScheduleSync,
     syncWithSefaria,
     isTodayDafYomi,
     getDafNumberFromBavliChapter,
     getUniqueDafNumbersForBavli,
-    findBavliChapterForDaf
+    findBavliChapterForDaf,
+    getAllParashot
   };
 })();

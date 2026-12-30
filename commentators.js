@@ -19,36 +19,36 @@ const COMMENTATOR_DATA = (() => {
      --------------------------------------------------- */
   const CORE_BY_CORPUS = {
     torah: [
-      { id: "rashi",      label: "רש״י",        era: "rishonim",  patterns: ["^רשי\\b", "רשי על"], sefariaPrefixes: ["Rashi on "] },
-      { id: "ramban",     label: "רמב״ן",       era: "rishonim",  patterns: ["^רמבן\\b", "רמבן על"], sefariaPrefixes: ["Ramban on "] },
-      { id: "ibnezra",    label: "אבן עזרא",    era: "rishonim",  patterns: ["אבן עזרא"], sefariaPrefixes: ["Ibn Ezra on "] },
-      { id: "rashbam",    label: "רשב״ם",       era: "rishonim",  patterns: ["^רשבם\\b", "רשבם על"], sefariaPrefixes: ["Rashbam on "] },
+      { id: "rashi",      label: "רש״י",        era: "rishonim",  patterns: ["^רשי(?:$|\\s)", "רשי על"], sefariaPrefixes: ["Rashi on "] },
+      { id: "ramban",     label: "רמב״ן",       era: "rishonim",  patterns: ["^רמבן(?:$|\\s)", "רמבן על"], sefariaPrefixes: ["Ramban on "] },
+      { id: "ibnezra",    label: "אבן עזרא",    era: "rishonim",  patterns: ["^אבן עזרא(?:$|\\s)", "אבן עזרא על"], sefariaPrefixes: ["Ibn Ezra on "] },
+      { id: "rashbam",    label: "רשב״ם",       era: "rishonim",  patterns: ["^רשבם(?:$|\\s)", "רשבם על"], sefariaPrefixes: ["Rashbam on "] },
       { id: "sforno",     label: "ספורנו",      era: "rishonim",  patterns: ["ספורנו"], sefariaPrefixes: ["Sforno on "] },
       { id: "orhachaim",  label: "אור החיים",   era: "acharonim", patterns: ["אור החיים"], sefariaPrefixes: ["Or HaChaim on "] },
       { id: "kliyakar",   label: "כלי יקר",     era: "acharonim", patterns: ["כלי יקר"], sefariaPrefixes: ["Kli Yakar on "] },
-      { id: "baalhaturim",label: "בעל הטורים",  era: "rishonim",  patterns: ["בעל הטורים"], sefariaPrefixes: ["Baal HaTurim on "] }
+      { id: "baalhaturim",label: "בעל הטורים",  era: "rishonim",  patterns: ["^בעל הטורים(?:$|\\s)", "בעל הטורים על"], sefariaPrefixes: ["Baal HaTurim on "] }
     ],
     nach: [
-      { id: "rashi",      label: "רש״י",        era: "rishonim",  patterns: ["^רשי\\b", "רשי על"], sefariaPrefixes: ["Rashi on "] },
-      { id: "radak",      label: "רד״ק",        era: "rishonim",  patterns: ["^רדק\\b", "רדק על"], sefariaPrefixes: ["Radak on "] },
+      { id: "rashi",      label: "רש״י",        era: "rishonim",  patterns: ["^רשי(?:$|\\s)", "רשי על"], sefariaPrefixes: ["Rashi on "] },
+      { id: "radak",      label: "רד״ק",        era: "rishonim",  patterns: ["^רדק(?:$|\\s)", "רדק על"], sefariaPrefixes: ["Radak on "] },
       { id: "metzudot",   label: "מצודות",      era: "acharonim", patterns: ["מצודת דוד", "מצודת ציון", "מצודות"], sefariaPrefixes: ["Metzudat David on ", "Metzudat Zion on "] },
       { id: "malbim",     label: "מלבי״ם",      era: "acharonim", patterns: ["מלבים"], sefariaPrefixes: ["Malbim on "] },
-      { id: "ibnezra",    label: "אבן עזרא",    era: "rishonim",  patterns: ["אבן עזרא"], sefariaPrefixes: ["Ibn Ezra on "] }
+      { id: "ibnezra",    label: "אבן עזרא",    era: "rishonim",  patterns: ["^אבן עזרא(?:$|\\s)", "אבן עזרא על"], sefariaPrefixes: ["Ibn Ezra on "] }
     ],
     mishnah: [
       { id: "bartenura",  label: "ברטנורא",     era: "rishonim",  patterns: ["ברטנורא", "עובדיה מברטנורא"], sefariaPrefixes: ["Bartenura on "] },
-      { id: "rambam",     label: "רמב״ם",       era: "rishonim",  patterns: ["רמבם", "פירוש המשנה להרמבם"], sefariaPrefixes: ["Rambam on "] },
+      { id: "rambam",     label: "רמב״ם",       era: "rishonim",  patterns: ["^רמבם(?:$|\\s)", "רמבם על", "פירוש המשנה להרמבם"], sefariaPrefixes: ["Rambam on "] },
       { id: "tyt",        label: "תוספות יום טוב", era: "acharonim", patterns: ["תוספות יום טוב", "עיקר תוספות יום טוב"], sefariaPrefixes: ["Tosafot Yom Tov on "] },
-      { id: "tiferet",    label: "תפארת ישראל", era: "acharonim", patterns: ["תפארת ישראל", "^יכין\\b", "^בועז\\b"], sefariaPrefixes: ["Yachin on ", "Boaz on "] }
+      { id: "tiferet",    label: "תפארת ישראל", era: "acharonim", patterns: ["תפארת ישראל", "^יכין(?:$|\\s)", "^בועז(?:$|\\s)"], sefariaPrefixes: ["Yachin on ", "Boaz on "] }
     ],
     gemara: [
-      { id: "rashi",      label: "רש״י",        era: "rishonim",  patterns: ["^רשי\\b", "רשי על", "כתב יד רשי"], sefariaPrefixes: ["Rashi on "] },
-      { id: "tosafot",    label: "תוספות",      era: "rishonim",  patterns: ["^תוספות\\b(?!.*יום טוב)"], sefariaPrefixes: ["Tosafot on "] },
-      { id: "ramban",     label: "רמב״ן",       era: "rishonim",  patterns: ["חידושי רמבן", "חדושי רמבן", "^רמבן\\b"], sefariaPrefixes: ["Chiddushei Ramban on "] },
-      { id: "rashba",     label: "רשב״א",       era: "rishonim",  patterns: ["רשבא", "חידושי הרשבא", "חדושי הרשבא"], sefariaPrefixes: ["Rashba on "] },
-      { id: "ritva",      label: "ריטב״א",      era: "rishonim",  patterns: ["ריטבא", "חידושי הריטבא"], sefariaPrefixes: ["Ritva on "] },
-      { id: "ran",        label: "ר״ן",         era: "rishonim",  patterns: ["^רן\\b", "חדושי הרן", "חידושי הרן", "רן על"], sefariaPrefixes: ["Ran on ", "Chiddushei HaRan on "] },
-      { id: "rosh",       label: "רא״ש",        era: "rishonim",  patterns: ["^ראש\\b", "פסקי הראש", "פירוש הראש"], sefariaPrefixes: ["Rosh on "] },
+      { id: "rashi",      label: "רש״י",        era: "rishonim",  patterns: ["^רשי(?:$|\\s)", "רשי על", "כתב יד רשי"], sefariaPrefixes: ["Rashi on "] },
+      { id: "tosafot",    label: "תוספות",      era: "rishonim",  patterns: ["^תוספות(?:$|\\s)(?!.*יום טוב)(?!.*הראש)(?!.*ישנים)(?!.*שאנץ)(?!.*ריד)(?!.*רבי עקיבא)"], sefariaPrefixes: ["Tosafot on "] },
+      { id: "ramban",     label: "רמב״ן",       era: "rishonim",  patterns: ["חידושי רמבן", "חדושי רמבן", "חידושי הרמבן", "^רמבן(?:$|\\s)"], sefariaPrefixes: ["Chiddushei Ramban on "] },
+      { id: "rashba",     label: "רשב״א",       era: "rishonim",  patterns: ["^רשבא(?:$|\\s)", "רשבא על", "חידושי הרשבא", "חדושי הרשבא", "חידושי רשבא"], sefariaPrefixes: ["Rashba on "] },
+      { id: "ritva",      label: "ריטב״א",      era: "rishonim",  patterns: ["^ריטבא(?:$|\\s)", "ריטבא על", "חידושי הריטבא", "חדושי הריטבא", "חידושי ריטבא"], sefariaPrefixes: ["Ritva on "] },
+      { id: "ran",        label: "ר״ן",         era: "rishonim",  patterns: ["^רן(?:$|\\s)", "חדושי הרן", "חידושי הרן", "רן על"], sefariaPrefixes: ["Ran on ", "Chiddushei HaRan on "] },
+      { id: "rosh",       label: "רא״ש",        era: "rishonim",  patterns: ["^ראש(?:$|\\s)", "פסקי הראש", "פירוש הראש", "ראש על"], sefariaPrefixes: ["Rosh on "] },
       { id: "maharsha",   label: "מהרש״א",      era: "acharonim", patterns: ["מהרשא", "חידושי הלכות", "חדושי הלכות", "חידושי אגדות", "חדושי אגדות"], sefariaPrefixes: ["Chiddushei Halachot on ", "Chiddushei Agadot on "] },
       { id: "pneiyehoshua",label:"פני יהושע",   era: "acharonim", patterns: ["פני יהושע"], sefariaPrefixes: ["Penei Yehoshua on "] },
       { id: "rae",        label: "רבי עקיבא איגר", era: "acharonim", patterns: ["רבי עקיבא איגר", "עקיבא איגר", "רעקא", "גליון השס"], sefariaPrefixes: ["Chiddushei Rabbi Akiva Eiger on ", "Gilyon HaShas on "] }
@@ -146,7 +146,7 @@ const COMMENTATOR_DATA = (() => {
   function getEra(title, corpusType) {
     const n = normTitle(title);
     // 1. Check specific Acharonim that contain a Rishon word (e.g. "תוספות יום טוב", "תוספות רבי עקיבא איגר", "רש״ש")
-    if (/תוספות יום טוב|תוספות רבי עקיבא|תוספות חדשים|תוספות אנשי שם|^רשש\b/.test(n)) {
+    if (/תוספות יום טוב|תוספות רבי עקיבא|תוספות חדשים|תוספות אנשי שם|^רשש(?:$|\s)/.test(n)) {
       return "acharonim";
     }
     // 2. Check core list first if corpus known

@@ -2152,11 +2152,19 @@ async function loadCommentariesSefariaOnly(host,info,unitKey,isStale){
     host.replaceChildren(node("p","empty","לא נמצאו מפרשים לקטע הזה."));
     return;
   }
-  host.replaceChildren(node("p","empty","טוען מפרשים מספריא…"));
+  host.replaceChildren(node("p","empty","טוען מפרשים…"));
   try{
     const corpusType=typeof COMMENTATOR_DATA!=="undefined"?COMMENTATOR_DATA.getCorpusType(info):"torah";
-    const {directGroups,pageGroups,fromCache}=await SefariaService.fetchCommentaryGroups(info);
+    // טוענים במקביל גם את חבילת רש״י/ברטנורא המוטמעת באפליקציה וגם את שאר המפרשים מספריא
+    const [groupsRes,bundledShort]=await Promise.all([
+      SefariaService.fetchCommentaryGroups(info).catch(()=>null),
+      loadShortBundleForPart(info.part.id).catch(()=>null)
+    ]);
     if(isStale())return;
+    const directGroups=groupsRes?.directGroups||[];
+    const pageGroups=groupsRes?.pageGroups||[];
+    const fromCache=Boolean(groupsRes?.fromCache);
+
     const coreDirect=[],corePage=[],extraDirect=[],extraPage=[];
     for(const g of directGroups){
       const cls=classifyCommentItem(g.title,corpusType);
@@ -2180,6 +2188,38 @@ async function loadCommentariesSefariaOnly(host,info,unitKey,isStale){
       };
       (cls.isCore?corePage:extraPage).push(item);
     }
+
+    // הטמעת רש״י/ברטנורא מיידי מהאפליקציה גם במצב העיון (פתיחה ב-0ms וגיבוי מלא אם חסר בקישור)
+    if(bundledShort){
+      const paras=extractParagraphsFromShortEntry(bundledShort,info,info.verse);
+      if(paras.length){
+        const shortTarget=getShortCommentatorTarget(info);
+        const targetCoreId=shortTarget.coreId;
+        const normalizedParas=paras.map(p=>typeof p==="string"?{text:p,dhEnd:0}:p);
+        const existingIdx=coreDirect.findIndex(it=>(targetCoreId&&it.coreId===targetCoreId)||shortTarget.re.test(String(it.title||"")));
+        if(existingIdx!==-1){
+          coreDirect[existingIdx].paragraphs=normalizedParas;
+        }else{
+          const cls=classifyCommentItem(bundledShort.title||shortTarget.label,corpusType);
+          coreDirect.unshift({
+            title:bundledShort.title||shortTarget.label,
+            badge:info.part.kind==="mishnah"?"על המשנה":info.part.kind?"על השורה":"על הפסוק",
+            isDhMatch:false,
+            paragraphs:normalizedParas,
+            meta:{english:info.part.id,version:"מאגר בית המדרש",license:"",source:""},
+            ...cls,
+            isCore:true,
+            coreId:targetCoreId||cls.coreId,
+            coreOrder:0
+          });
+        }
+      }
+    }
+
+    if(!groupsRes&&!coreDirect.length){
+      throw new Error("no_commentaries");
+    }
+
     const showExtra=(expandedExtraKey===unitKey);
     const state={
       coreDirect,corePage,extraDirect,extraPage,
@@ -2409,7 +2449,7 @@ const REACTION_LABELS={
   maamarYafe:"מאמר יפה"
 };
 
-let personalAreaState={uid:null,tab:"messages",trackerCorpus:"tanakh",openTractate:"",manualOpen:false,activity:null,nameRequests:[]};
+let personalAreaState={uid:null,tab:"messages",trackerCorpus:"bavli",trackerTanakhView:"books",openTractate:"",activity:null,nameRequests:[]};
 
 function getCorpusCatalogForTracker(corpus){
   if(corpus==="tanakh"){
@@ -2478,19 +2518,20 @@ function countTrackerTotals(progress){
 function renderPersonalTrackerTab(container){
   container.replaceChildren();
   const progress=CloudService.getStudyProgress();
-  const activeCorpus=personalAreaState.trackerCorpus||"tanakh";
+  const activeCorpus=personalAreaState.trackerCorpus||"bavli";
+  const tanakhView=personalAreaState.trackerTanakhView||"books";
 
   const corpusDefs=[
-    ["tanakh","תנ״ך","פרקים"],
     ["bavli","תלמוד בבלי","דפים"],
+    ["tanakh","תנ״ך","פרקים"],
     ["yerushalmi","תלמוד ירושלמי","פרקים"],
     ["mishnah","משנה","פרקים"]
   ];
 
-  // 1. מסך מעקב וסיכום כללי של כל ארבעת המאגרים
+  // 1. ארבעה כרטיסי מסלולים לחיצים (בבלי, תנ״ך, ירושלמי, משנה)
   const overviewGrid=node("div","tracker-overview-grid");
-  const startedItems=[];
   const catalogsByCorpus={};
+  const totalsByCorpus={};
 
   for(const [cid,label,unitPlural] of corpusDefs){
     const items=getCorpusCatalogForTracker(cid);
@@ -2500,13 +2541,19 @@ function renderPersonalTrackerTab(container){
     let done=0;
     for(const tr of items){
       const arr=Array.isArray(doneMap[tr.id])?doneMap[tr.id]:[];
-      if(arr.length){
-        done+=arr.length;
-        startedItems.push({corpus:cid,corpusLabel:label,tr,doneCount:arr.length,totalCount:tr.units.length});
-      }
+      done+=arr.length;
     }
+    totalsByCorpus[cid]={done,total,label,unitPlural};
+
     const pct=total?Math.round((done/total)*100):0;
-    const card=node("div","tracker-overview-card"+(done>0?" has-progress":""));
+    const isActive=activeCorpus===cid;
+    const card=button("","tracker-overview-card is-clickable"+(done>0?" has-progress":"")+(isActive?" is-active":""),()=>{
+      personalAreaState.trackerCorpus=cid;
+      personalAreaState.openTractate="";
+      renderPersonalTrackerTab(container);
+    });
+    card.setAttribute("aria-pressed",String(isActive));
+    card.title="לחיצה להצגת פירוט וסימון ב"+label;
     const cHead=node("div","tracker-overview-head");
     cHead.append(node("strong","",label),node("span","tracker-pct",pct+"%"));
     const cSub=node("div","tracker-overview-sub",done+" / "+total+" "+unitPlural);
@@ -2519,68 +2566,36 @@ function renderPersonalTrackerTab(container){
   }
   container.append(overviewGrid);
 
-  // 2. סיכום ספרים ומסכתות שכבר נלמדו בהם פרקים/דפים
-  container.append(node("h4","personal-sub-title","מעקב ההספקים שלי"));
-  if(startedItems.length){
-    const activeList=node("div","tracker-active-list");
-    startedItems.sort((a,b)=>(b.doneCount/b.totalCount)-(a.doneCount/a.totalCount)||b.doneCount-a.doneCount);
-    for(const item of startedItems){
-      const pct=item.totalCount?Math.round((item.doneCount/item.totalCount)*100):0;
-      const row=node("div","tracker-active-item"+(pct>=100?" is-complete":""));
-      const info=node("div","tracker-active-info");
-      info.append(
-        node("strong","",item.tr.name),
-        node("span","tracker-tractate-count",item.corpusLabel+" · "+item.doneCount+" / "+item.totalCount+" "+item.tr.unitPlural+" ("+pct+"%)")
-      );
-      const right=node("div","tracker-active-right");
-      const miniTrack=node("span","tracker-mini-bar");
-      const miniFill=node("span","tracker-mini-fill");
-      miniFill.style.width=pct+"%";
-      miniTrack.append(miniFill);
-      const openLink=link("פתיחה ←",readUrl(item.tr.id,1,1)+"/commentary","text-btn");
-      openLink.onclick=()=>$("learnerCardDialog")?.close();
-      right.append(miniTrack,openLink);
-      row.append(info,right);
-      activeList.append(row);
+  // 2. פירוט מלא וסימון ישיר למסלול שנבחר
+  const activeSummary=totalsByCorpus[activeCorpus]||totalsByCorpus.bavli;
+  const sectionBar=node("div","tracker-selected-head");
+  sectionBar.append(
+    node("h4","personal-sub-title",activeSummary.label+" — "+activeSummary.done+" מתוך "+activeSummary.total+" "+activeSummary.unitPlural)
+  );
+  if(activeCorpus==="tanakh"&&typeof StudyCalendar!=="undefined"&&typeof StudyCalendar.getAllParashot==="function"){
+    const modePills=node("div","sub-filter-bar tracker-tanakh-switch");
+    for(const [vid,vLabel] of [["books","לפי ספרים"],["parashot","לפי פרשות השבוע"]]){
+      const pb=button(vLabel,"filter-pill"+(tanakhView===vid?" active":""),()=>{
+        personalAreaState.trackerTanakhView=vid;
+        personalAreaState.openTractate="";
+        renderPersonalTrackerTab(container);
+      });
+      pb.setAttribute("aria-pressed",String(tanakhView===vid));
+      modePills.append(pb);
     }
-    container.append(activeList);
-  }else{
-    container.append(node("p","empty","עדיין לא סומנו פרקים או דפים. בכל פרק תנ״ך, דף גמרא או פרק משנה תוכלו ללחוץ ישירות על כפתור ״למדתי״ שבראש העמוד והסיכום יתעדכן כאן מיד."));
+    sectionBar.append(modePills);
   }
+  container.append(sectionBar);
 
-  // 3. אפשרות משנית וסגורה כברירת מחדל: עדכון וסימון ידני של פרקים ודפים
-  const manualDet=node("details","tracker-manual-section");
-  manualDet.open=Boolean(personalAreaState.manualOpen);
-  manualDet.append(node("summary","tracker-manual-summary","עדכון וסימון ידני של פרקים ודפים (אפשרות משנית)"));
-  manualDet.addEventListener("toggle",()=>{personalAreaState.manualOpen=manualDet.open;});
-
-  const manualBody=node("div","tracker-manual-body");
-  const corpusBar=node("div","sub-filter-bar tracker-corpus-bar");
-  for(const [cid,label] of corpusDefs){
-    const items=catalogsByCorpus[cid]||[];
-    const total=items.reduce((s,t)=>s+t.units.length,0);
-    const doneMap=progress[cid]||{};
-    const done=items.reduce((s,t)=>s+(Array.isArray(doneMap[t.id])?doneMap[t.id].length:0),0);
-    const b=button("","filter-pill"+(activeCorpus===cid?" active":""),()=>{
-      personalAreaState.trackerCorpus=cid;
-      personalAreaState.openTractate="";
-      personalAreaState.manualOpen=true;
-      renderPersonalTrackerTab(container);
-    });
-    b.setAttribute("aria-pressed",String(activeCorpus===cid));
-    b.append(document.createTextNode(label),node("span","pill-count","("+done+"/"+total+")"));
-    corpusBar.append(b);
-  }
-  manualBody.append(corpusBar);
-
-  const activeTractates=catalogsByCorpus[activeCorpus]||[];
   const doneMap=progress[activeCorpus]||{};
-  const renderTractateCard=tr=>{
+
+  const renderTractateCard=(tr,openKey=tr.id,startChapter=1,startVerse=1)=>{
     const doneSet=new Set(Array.isArray(doneMap[tr.id])?doneMap[tr.id]:[]);
-    const doneCnt=doneSet.size;
+    const doneInTr=tr.units.filter(u=>doneSet.has(u));
+    const doneCnt=doneInTr.length;
     const totalCnt=tr.units.length;
     const allDone=totalCnt>0&&doneCnt>=totalCnt;
-    const isOpen=personalAreaState.openTractate===tr.id;
+    const isOpen=personalAreaState.openTractate===openKey;
 
     const det=node("details","tracker-tractate"+(allDone?" is-complete":""));
     det.open=isOpen;
@@ -2589,7 +2604,7 @@ function renderPersonalTrackerTab(container){
     const left=node("div","tracker-tractate-title");
     left.append(
       node("strong","",tr.name),
-      node("span","tracker-tractate-count",doneCnt+" / "+totalCnt+" "+tr.unitPlural)
+      node("span","tracker-tractate-count",doneCnt+" / "+totalCnt+" "+tr.unitPlural+(tr.rangeNote?" · "+tr.rangeNote:""))
     );
     const miniTrack=node("span","tracker-mini-bar");
     const miniFill=node("span","tracker-mini-fill");
@@ -2599,19 +2614,28 @@ function renderPersonalTrackerTab(container){
     det.append(sum);
 
     det.addEventListener("toggle",()=>{
-      if(det.open)personalAreaState.openTractate=tr.id;
-      else if(personalAreaState.openTractate===tr.id)personalAreaState.openTractate="";
+      if(det.open)personalAreaState.openTractate=openKey;
+      else if(personalAreaState.openTractate===openKey)personalAreaState.openTractate="";
     });
 
     const body=node("div","tracker-tractate-body");
     const actionsRow=node("div","tracker-tractate-actions");
     const toggleAllBtn=button(allDone?"נקה סימון":"סמן הכול","outline tracker-bulk-btn",async ()=>{
       try{
-        await CloudService.setTractateUnits(activeCorpus,tr.id,allDone?[]:tr.units);
+        let nextUnits;
+        if(tr.isPartialBook){
+          const merged=new Set(doneSet);
+          if(allDone){for(const u of tr.units)merged.delete(u);}
+          else{for(const u of tr.units)merged.add(u);}
+          nextUnits=[...merged];
+        }else{
+          nextUnits=allDone?[]:tr.units;
+        }
+        await CloudService.setTractateUnits(activeCorpus,tr.id,nextUnits);
         showToast(allDone?("נוקה הסימון מ"+tr.name):(tr.name+" סומן כהושלם."));
       }catch(err){showToast(err?.message||"העדכון לא הצליח.");}
     });
-    const openLink=link("פתיחה ללימוד ←",readUrl(tr.id,1,1)+"/commentary","text-btn");
+    const openLink=link("פתיחה ללימוד ←",readUrl(tr.id,startChapter,startVerse)+"/commentary","text-btn");
     openLink.onclick=()=>$("learnerCardDialog")?.close();
     actionsRow.append(toggleAllBtn,openLink);
     body.append(actionsRow);
@@ -2631,32 +2655,53 @@ function renderPersonalTrackerTab(container){
     return det;
   };
 
-  if(activeCorpus==="tanakh"){
+  if(activeCorpus==="tanakh"&&tanakhView==="parashot"&&typeof StudyCalendar!=="undefined"&&typeof StudyCalendar.getAllParashot==="function"){
+    const allParashot=StudyCalendar.getAllParashot();
+    for(const bookName of ["בראשית","שמות","ויקרא","במדבר","דברים"]){
+      const group=allParashot.filter(p=>p.bookName===bookName);
+      if(!group.length)continue;
+      const gWrap=node("div","tracker-seder-group");
+      gWrap.append(node("h4","tracker-seder-title","חומש "+bookName));
+      for(const p of group){
+        const tr={
+          id:p.bookId,
+          name:"פרשת "+p.name,
+          rangeNote:p.range,
+          units:p.chapters,
+          unitWord:"פרק",
+          unitPlural:"פרקים",
+          isPartialBook:true
+        };
+        gWrap.append(renderTractateCard(tr,"parasha:"+p.key,p.chapter,p.verse));
+      }
+      container.append(gWrap);
+    }
+  }else if(activeCorpus==="tanakh"){
+    const activeTractates=catalogsByCorpus.tanakh||[];
     for(const grp of ["תורה","נביאים","כתובים"]){
       const group=activeTractates.filter(t=>t.seder===grp);
       if(!group.length)continue;
       const gWrap=node("div","tracker-seder-group");
       gWrap.append(node("h4","tracker-seder-title",grp));
       for(const tr of group)gWrap.append(renderTractateCard(tr));
-      manualBody.append(gWrap);
+      container.append(gWrap);
     }
   }else if(activeCorpus==="mishnah"){
+    const activeTractates=catalogsByCorpus.mishnah||[];
     for(const seder of ["זרעים","מועד","נשים","נזיקין","קדשים","טהרות"]){
       const group=activeTractates.filter(t=>t.seder===seder);
       if(!group.length)continue;
       const gWrap=node("div","tracker-seder-group");
       gWrap.append(node("h4","tracker-seder-title","סדר "+seder));
       for(const tr of group)gWrap.append(renderTractateCard(tr));
-      manualBody.append(gWrap);
+      container.append(gWrap);
     }
   }else{
+    const activeTractates=catalogsByCorpus[activeCorpus]||[];
     const listWrap=node("div","tracker-list");
     for(const tr of activeTractates)listWrap.append(renderTractateCard(tr));
-    manualBody.append(listWrap);
+    container.append(listWrap);
   }
-
-  manualDet.append(manualBody);
-  container.append(manualDet);
 }
 
 function renderPersonalMessagesTab(container,activity,isPage=false){
