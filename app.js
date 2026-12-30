@@ -1074,6 +1074,60 @@ try{readingMode=localStorage.getItem(READING_MODE_KEY)==="1";}catch{}
 let readingOpenVerse=0;
 let readingShortSeq=0;
 const readingShortCache=new Map();
+const shortBundleData=new Map();
+const shortBundlePromises=new Map();
+
+function registerShortBundle(_bundleName,map){
+  if(!map||typeof map!=="object")return;
+  for(const [id,entry] of Object.entries(map)){
+    shortBundleData.set(id,entry);
+  }
+}
+
+function loadShortBundleForPart(partId){
+  if(!partId)return Promise.resolve(null);
+  if(shortBundleData.has(partId))return Promise.resolve(shortBundleData.get(partId));
+  const file=typeof SHORT_COMMENTARY_MANIFEST!=="undefined"?SHORT_COMMENTARY_MANIFEST[partId]:null;
+  if(!file)return Promise.resolve(null);
+  if(shortBundlePromises.has(file)){
+    return shortBundlePromises.get(file).then(()=>shortBundleData.get(partId)||null);
+  }
+  const p=new Promise(resolve=>{
+    const s=document.createElement("script");
+    s.src=file;
+    s.onload=()=>{s.remove();resolve(true);};
+    s.onerror=()=>{s.remove();shortBundlePromises.delete(file);resolve(false);};
+    document.head.append(s);
+  });
+  shortBundlePromises.set(file,p);
+  return p.then(()=>shortBundleData.get(partId)||null);
+}
+
+function extractParagraphsFromShortEntry(entry,info,vNum){
+  if(!entry||!entry.data)return [];
+  const row=entry.data[info.chapter-1];
+  if(!row)return [];
+  if(entry.mode==="verse"||entry.mode==="line"||entry.mode==="mishnah"){
+    const raw=row[vNum-1];
+    return Array.isArray(raw)?raw.filter(Boolean):[];
+  }
+  if(entry.mode==="page"||entry.mode==="mishChapter"){
+    const list=Array.isArray(row)?row.filter(Boolean):[];
+    if(!list.length)return [];
+    if(typeof SefariaService!=="undefined"&&info.verses?.length){
+      const activeNorm=normalizeHebrew(displayText(info.verses[vNum-1]||""));
+      const allNorm=info.verses.map(v=>normalizeHebrew(displayText(v)));
+      const matched=[];
+      for(const p of list){
+        const res=SefariaService.matchParagraphToSentence(p,activeNorm,allNorm,vNum-1);
+        if(res.matched)matched.push({text:res.text,dhEnd:res.dhEnd});
+      }
+      if(matched.length)return matched;
+    }
+    return list;
+  }
+  return [];
+}
 
 function setReadingMode(val){
   readingMode=Boolean(val);
@@ -1097,10 +1151,19 @@ async function fetchShortCommentaryForVerse(info,vNum){
   const cacheKey=info.part.id+":"+info.chapter+":"+vNum+":"+(target.coreId||target.label);
   if(readingShortCache.has(cacheKey))return readingShortCache.get(cacheKey);
 
+  // 1. ראשי ומיידי: מחבילות רש״י וברטנורא המוטמעות ישירות באפליקציה (ללא המתנה לספריא!)
+  const bundled=await loadShortBundleForPart(info.part.id);
+  if(bundled){
+    const paras=extractParagraphsFromShortEntry(bundled,info,vNum);
+    const out={title:bundled.title||target.label,paragraphs:paras};
+    readingShortCache.set(cacheKey,out);
+    return out;
+  }
+
   const unitInfo={...info,verse:vNum};
   const matchItem=item=>Boolean(item&&((target.coreId&&item.coreId===target.coreId)||target.re.test(String(item.title||""))));
 
-  // 1. ניסיון מהיר מהמאגר המקומי (אם קיים)
+  // 2. מאגר מקומי מלא (אם פתוח מקומית מהמחשב)
   let chunk=corpusCache.get(info.part.id)||null;
   if(!chunk){
     const file=info.part.file||CORPUS_CATALOG.tanakh?.[info.part.id];
@@ -1118,7 +1181,7 @@ async function fetchShortCommentaryForVerse(info,vNum){
     }
   }
 
-  // 2. שליפה ישירה ומהירה מספריא (למשל בגרסת הענן או כשהקובץ המקומי אינו קיים)
+  // 3. גיבוי מספריא רק למקרים בודדים שבהם המפרש אינו קיים במאגר האפליקציה
   if(typeof SefariaService!=="undefined"&&!info.book?.sample){
     // בדיקת מטמון prefetched קיים
     const prefHit=SefariaService.getPrefetchedCoreForUnit(unitInfo).find(matchItem);
@@ -3660,6 +3723,8 @@ function updatePanel(){
   if(readingMode){
     focusMode=false;
     layout.classList.remove("with-panel","focus-mode");
+    // טעינה מוקדמת שקטה של חבילת רש״י/ברטנורא מהאפליקציה כך שכל לחיצה על פסוק תהיה מיידית (0ms)
+    if(active?.part?.id)loadShortBundleForPart(active.part.id).catch(()=>{});
     document.querySelectorAll(".verse-unit").forEach((u,i)=>{
       u.classList.remove("is-selected");
       u.classList.toggle("is-reading-open",readingOpenVerse===i+1);
