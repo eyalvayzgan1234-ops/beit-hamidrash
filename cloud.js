@@ -1,0 +1,1009 @@
+/* ===================================================
+   שכבת הענן של בית המדרש — Firebase Auth + Firestore
+   עובדת ישירות בדפדפן דרך Firebase CDN (ללא צורך בבנייה).
+   =================================================== */
+
+const CloudService = (() => {
+  let app = null;
+  let auth = null;
+  let db = null;
+  let initialized = false;
+  let initError = "";
+
+  let currentUser = null;     // Firebase Auth user
+  let currentProfile = null;  // Firestore users/{uid} doc
+  let authListeners = [];
+  let profileUnsub = null;
+  let progressUnsub = null;
+  let pendingUnsubEntries = null;
+  let pendingUnsubReplies = null;
+  let pendingUnsubNameReqs = null;
+  let unitUnsubs = [];
+
+  let studyProgress = { tanakh: {}, bavli: {}, yerushalmi: {}, mishnah: {} };
+  let progressListeners = [];
+
+  const profileCache = new Map();
+  let unitState = {
+    unitKey: "",
+    entriesMap: new Map(),   // id -> entry doc
+    repliesMap: new Map(),   // id -> reply doc
+    loaded: false,
+    onChange: null
+  };
+
+  let pendingState = {
+    entries: [],
+    replies: [],
+    nameRequests: [],
+    listeners: []
+  };
+
+  function safeInit() {
+    if (initialized) return true;
+    try {
+      if (typeof firebase === "undefined" || typeof FIREBASE_CONFIG === "undefined") {
+        initError = "ספריית הענן אינה זמינה (בדקו חיבור לאינטרנט).";
+        return false;
+      }
+      app = firebase.apps.length ? firebase.app() : firebase.initializeApp(FIREBASE_CONFIG);
+      auth = firebase.auth();
+      db = firebase.firestore();
+      initialized = true;
+      setupAuthObserver();
+      return true;
+    } catch (err) {
+      initError = err?.message || "שגיאה באתחול החיבור לענן.";
+      return false;
+    }
+  }
+
+  function isReady() {
+    return initialized && Boolean(db) && Boolean(auth);
+  }
+
+  function getAuthState() {
+    const rankId = currentProfile?.rank || (currentUser && isAdminEmail(currentUser.email) ? "admin" : null);
+    const rank = rankId ? getRankInfo(rankId) : null;
+    return {
+      ready: isReady(),
+      initError,
+      signedIn: Boolean(currentUser),
+      user: currentUser,
+      profile: currentProfile,
+      rankId,
+      rank,
+      isModerator: Boolean(rank?.canModerate),
+      isAdmin: Boolean(rank?.canAdmin),
+      canTzarich: Boolean(rank?.canTzarich),
+      canAutoPublish: Boolean(rank?.canAutoPublish)
+    };
+  }
+
+  function notifyAuth() {
+    const st = getAuthState();
+    for (const fn of authListeners) {
+      try { fn(st); } catch {}
+    }
+  }
+
+  function onAuthChange(fn) {
+    authListeners.push(fn);
+    return () => { authListeners = authListeners.filter(f => f !== fn); };
+  }
+
+  function cleanName(name, fallback = "לומד") {
+    const s = typeof stripEmojis === "function" ? stripEmojis(name) : String(name || "");
+    return s.trim().slice(0, 60) || fallback;
+  }
+
+  function defaultStats() {
+    return { messages: 0, reactions: 0, chidushim: 0, articles: 0 };
+  }
+
+  async function ensureUserProfile(fbUser) {
+    const ref = db.collection("users").doc(fbUser.uid);
+    const isOwner = isAdminEmail(fbUser.email);
+    const fallbackName = cleanName(fbUser.displayName || (fbUser.email ? fbUser.email.split("@")[0] : "לומד"));
+
+    try {
+      const snap = await ref.get();
+      if (!snap.exists) {
+        const docData = {
+          uid: fbUser.uid,
+          displayName: fallbackName,
+          rank: isOwner ? "admin" : "mevakesh",
+          stats: defaultStats(),
+          createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+          updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+        };
+        await ref.set(docData);
+        // Save email in private doc readable only by self + admin
+        try {
+          await db.collection("users_private").doc(fbUser.uid).set({
+            uid: fbUser.uid,
+            email: String(fbUser.email || "").toLowerCase(),
+            displayName: fallbackName,
+            updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+          }, { merge: true });
+        } catch {}
+        return { ...docData, stats: defaultStats() };
+      }
+
+      const existing = snap.data() || {};
+      const patch = {};
+      if (isOwner && existing.rank !== "admin") {
+        patch.rank = "admin";
+      }
+      if (!existing.stats) {
+        patch.stats = defaultStats();
+      }
+      if (Object.keys(patch).length) {
+        patch.updatedAt = firebase.firestore.FieldValue.serverTimestamp();
+        await ref.update(patch);
+      }
+      // Keep private email record updated
+      try {
+        await db.collection("users_private").doc(fbUser.uid).set({
+          uid: fbUser.uid,
+          email: String(fbUser.email || "").toLowerCase(),
+          displayName: existing.displayName || fallbackName,
+          updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+        }, { merge: true });
+      } catch {}
+
+      return {
+        uid: fbUser.uid,
+        displayName: existing.displayName || fallbackName,
+        rank: isOwner ? "admin" : (existing.rank || "mevakesh"),
+        stats: { ...defaultStats(), ...(existing.stats || {}) }
+      };
+    } catch {
+      return {
+        uid: fbUser.uid,
+        displayName: fallbackName,
+        rank: isOwner ? "admin" : "mevakesh",
+        stats: defaultStats()
+      };
+    }
+  }
+
+  function stopModerationWatchers() {
+    if (pendingUnsubEntries) { pendingUnsubEntries(); pendingUnsubEntries = null; }
+    if (pendingUnsubReplies) { pendingUnsubReplies(); pendingUnsubReplies = null; }
+    if (pendingUnsubNameReqs) { pendingUnsubNameReqs(); pendingUnsubNameReqs = null; }
+    pendingState.entries = [];
+    pendingState.replies = [];
+    pendingState.nameRequests = [];
+    notifyPending();
+  }
+
+  function notifyPending() {
+    const isAdmin = getAuthState().isAdmin;
+    const nameReqs = isAdmin ? pendingState.nameRequests : [];
+    const payload = {
+      entries: pendingState.entries,
+      replies: pendingState.replies,
+      nameRequests: nameReqs,
+      messageTotal: pendingState.entries.length + pendingState.replies.length,
+      total: pendingState.entries.length + pendingState.replies.length + nameReqs.length
+    };
+    for (const fn of pendingState.listeners) {
+      try { fn(payload); } catch {}
+    }
+  }
+
+  function onPendingChange(fn) {
+    pendingState.listeners.push(fn);
+    const isAdmin = getAuthState().isAdmin;
+    const nameReqs = isAdmin ? pendingState.nameRequests : [];
+    fn({
+      entries: pendingState.entries,
+      replies: pendingState.replies,
+      nameRequests: nameReqs,
+      messageTotal: pendingState.entries.length + pendingState.replies.length,
+      total: pendingState.entries.length + pendingState.replies.length + nameReqs.length
+    });
+    return () => { pendingState.listeners = pendingState.listeners.filter(f => f !== fn); };
+  }
+
+  function startModerationWatchers() {
+    stopModerationWatchers();
+    const st = getAuthState();
+    if (!isReady() || !st.isModerator) return;
+
+    pendingUnsubEntries = db.collection("entries")
+      .where("status", "==", "pending")
+      .onSnapshot(snap => {
+        const list = [];
+        snap.forEach(doc => list.push({ id: doc.id, itemType: "entry", ...doc.data() }));
+        list.sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
+        pendingState.entries = list;
+        notifyPending();
+      }, () => {});
+
+    pendingUnsubReplies = db.collection("replies")
+      .where("status", "==", "pending")
+      .onSnapshot(snap => {
+        const list = [];
+        snap.forEach(doc => list.push({ id: doc.id, itemType: "reply", ...doc.data() }));
+        list.sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
+        pendingState.replies = list;
+        notifyPending();
+      }, () => {});
+
+    if (st.isAdmin) {
+      pendingUnsubNameReqs = db.collection("name_requests")
+        .where("status", "==", "pending")
+        .onSnapshot(snap => {
+          const list = [];
+          snap.forEach(doc => list.push({ id: doc.id, ...doc.data() }));
+          list.sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
+          pendingState.nameRequests = list;
+          notifyPending();
+        }, () => {});
+    }
+  }
+
+  function setupAuthObserver() {
+    auth.onAuthStateChanged(async fbUser => {
+      if (profileUnsub) { profileUnsub(); profileUnsub = null; }
+      if (progressUnsub) { progressUnsub(); progressUnsub = null; }
+      currentUser = fbUser || null;
+      if (!fbUser) {
+        currentProfile = null;
+        studyProgress = { tanakh: {}, bavli: {}, yerushalmi: {}, mishnah: {} };
+        notifyProgress();
+        stopModerationWatchers();
+        notifyAuth();
+        if (unitState.unitKey && unitState.onChange) {
+          subscribeUnit(unitState.unitKey, unitState.onChange);
+        }
+        return;
+      }
+
+      currentProfile = await ensureUserProfile(fbUser);
+      profileCache.set(fbUser.uid, currentProfile);
+      notifyAuth();
+
+      // Listen live to own profile changes (e.g. if admin upgrades rank or approves name change)
+      profileUnsub = db.collection("users").doc(fbUser.uid).onSnapshot(snap => {
+        if (!snap.exists) return;
+        const d = snap.data() || {};
+        const prevMod = getAuthState().isModerator;
+        const prevAdmin = getAuthState().isAdmin;
+        currentProfile = {
+          uid: fbUser.uid,
+          displayName: d.displayName || currentProfile?.displayName || "לומד",
+          rank: isAdminEmail(fbUser.email) ? "admin" : (d.rank || "mevakesh"),
+          stats: { ...defaultStats(), ...(d.stats || {}) }
+        };
+        profileCache.set(fbUser.uid, currentProfile);
+        const nowMod = getAuthState().isModerator;
+        const nowAdmin = getAuthState().isAdmin;
+        if (nowMod !== prevMod || nowAdmin !== prevAdmin) {
+          if (nowMod) startModerationWatchers();
+          else stopModerationWatchers();
+        }
+        notifyAuth();
+      }, () => {});
+
+      // Listen live to own personal Learning Tracker (study_progress/{uid})
+      progressUnsub = db.collection("study_progress").doc(fbUser.uid).onSnapshot(snap => {
+        const d = snap.exists ? (snap.data() || {}) : {};
+        studyProgress = {
+          tanakh: (d.tanakh && typeof d.tanakh === "object") ? d.tanakh : {},
+          bavli: (d.bavli && typeof d.bavli === "object") ? d.bavli : {},
+          yerushalmi: (d.yerushalmi && typeof d.yerushalmi === "object") ? d.yerushalmi : {},
+          mishnah: (d.mishnah && typeof d.mishnah === "object") ? d.mishnah : {}
+        };
+        notifyProgress();
+      }, () => {});
+
+      if (getAuthState().isModerator) startModerationWatchers();
+      if (unitState.unitKey && unitState.onChange) {
+        subscribeUnit(unitState.unitKey, unitState.onChange);
+      }
+    });
+  }
+
+  /* ---------- Sign In / Sign Out ---------- */
+  async function signInWithGoogle() {
+    if (!safeInit()) {
+      throw new Error("לא ניתן להתחבר כרגע לענן. בדקו את החיבור לאינטרנט.");
+    }
+    const provider = new firebase.auth.GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: "select_account" });
+    try {
+      await auth.signInWithPopup(provider);
+      return getAuthState();
+    } catch (err) {
+      if (err?.code === "auth/operation-not-supported-in-this-environment") {
+        throw new Error("התחברות עם גוגל אינה זמינה בפתיחה ישירה של קובץ מקומי. הפעילו את קובץ start-local.bat שבתיקייה והאתר ייפתח בכתובת localhost.");
+      }
+      if (err?.code === "auth/popup-closed-by-user" || err?.code === "auth/cancelled-popup-request") {
+        return null;
+      }
+      if (err?.code === "auth/unauthorized-domain") {
+        throw new Error("הדומיין הזה עדיין אינו מאושר בהגדרות ההתחברות של Firebase.");
+      }
+      throw new Error("ההתחברות עם גוגל לא הושלמה: " + (err?.message || "נסו שוב."));
+    }
+  }
+
+  async function signOut() {
+    if (!isReady()) return;
+    await auth.signOut();
+  }
+
+  /* ---------- Timestamps & Ordering ---------- */
+  function tsMillis(ts) {
+    if (!ts) return Date.now();
+    if (typeof ts.toMillis === "function") return ts.toMillis();
+    if (typeof ts.seconds === "number") return ts.seconds * 1000;
+    return Number(ts) || 0;
+  }
+
+  /* ---------- Real-time Subscription for Active Verse / Line ---------- */
+  function clearUnitListeners() {
+    for (const unsub of unitUnsubs) {
+      try { unsub(); } catch {}
+    }
+    unitUnsubs = [];
+  }
+
+  function emitUnitChange() {
+    if (!unitState.onChange) return;
+    const entries = [...unitState.entriesMap.values()]
+      .filter(e => e.status !== "rejected")
+      .sort((a, b) => tsMillis(a.createdAt) - tsMillis(b.createdAt));
+
+    const repliesByEntry = new Map();
+    for (const r of unitState.repliesMap.values()) {
+      if (r.status === "rejected") continue;
+      if (!repliesByEntry.has(r.entryId)) repliesByEntry.set(r.entryId, []);
+      repliesByEntry.get(r.entryId).push(r);
+    }
+    for (const arr of repliesByEntry.values()) {
+      arr.sort((a, b) => tsMillis(a.createdAt) - tsMillis(b.createdAt));
+    }
+
+    const hydrated = entries.map(e => ({
+      ...e,
+      replies: repliesByEntry.get(e.id) || []
+    }));
+
+    unitState.onChange(hydrated, unitState.loaded);
+  }
+
+  function subscribeUnit(unitKey, onChange) {
+    clearUnitListeners();
+    unitState = {
+      unitKey,
+      entriesMap: new Map(),
+      repliesMap: new Map(),
+      loaded: false,
+      onChange
+    };
+    if (!unitKey || !isReady()) {
+      unitState.loaded = true;
+      emitUnitChange();
+      return;
+    }
+
+    const st = getAuthState();
+    const attachQuery = (query, targetMap, sourceTag) => {
+      const seenByTag = new Set();
+      const unsub = query.onSnapshot(snap => {
+        const nextIds = new Set();
+        snap.forEach(doc => {
+          nextIds.add(doc.id);
+          targetMap.set(doc.id, { id: doc.id, ...doc.data(), _tag: sourceTag });
+        });
+        for (const oldId of seenByTag) {
+          if (!nextIds.has(oldId)) {
+            const cur = targetMap.get(oldId);
+            if (cur && cur._tag === sourceTag) targetMap.delete(oldId);
+          }
+        }
+        seenByTag.clear();
+        for (const id of nextIds) seenByTag.add(id);
+        unitState.loaded = true;
+        emitUnitChange();
+      }, () => {
+        unitState.loaded = true;
+        emitUnitChange();
+      });
+      unitUnsubs.push(unsub);
+    };
+
+    if (st.isModerator) {
+      // Moderators & Admin see ALL entries & replies on this unit (approved + pending)
+      attachQuery(db.collection("entries").where("unitKey", "==", unitKey), unitState.entriesMap, "mod");
+      attachQuery(db.collection("replies").where("unitKey", "==", unitKey), unitState.repliesMap, "mod");
+    } else {
+      // Guests & regular learners ALWAYS get all approved entries & replies
+      attachQuery(
+        db.collection("entries").where("unitKey", "==", unitKey).where("status", "==", "approved"),
+        unitState.entriesMap,
+        "approved"
+      );
+      attachQuery(
+        db.collection("replies").where("unitKey", "==", unitKey).where("status", "==", "approved"),
+        unitState.repliesMap,
+        "approved"
+      );
+      // Signed-in regular learner ALSO sees their own pending entries & replies!
+      if (st.signedIn && st.user?.uid) {
+        attachQuery(
+          db.collection("entries").where("unitKey", "==", unitKey).where("authorUid", "==", st.user.uid),
+          unitState.entriesMap,
+          "mine"
+        );
+        attachQuery(
+          db.collection("replies").where("unitKey", "==", unitKey).where("authorUid", "==", st.user.uid),
+          unitState.repliesMap,
+          "mine"
+        );
+      }
+    }
+  }
+
+  /* ---------- Stats Increment Helper ---------- */
+  async function bumpOwnStat(field, delta) {
+    if (!isReady() || !currentUser) return;
+    try {
+      const ref = db.collection("users").doc(currentUser.uid);
+      if (delta > 0) {
+        await ref.update({
+          ["stats." + field]: firebase.firestore.FieldValue.increment(delta),
+          updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+        });
+      } else {
+        // Safe non-negative decrement
+        const curVal = Number(currentProfile?.stats?.[field]) || 0;
+        const nextVal = Math.max(0, curVal + delta);
+        await ref.update({
+          ["stats." + field]: nextVal,
+          updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+        });
+      }
+    } catch {}
+  }
+
+  /* ---------- Create / Edit Entries & Replies ---------- */
+  async function createEntry(payload) {
+    const st = getAuthState();
+    if (!isReady() || !st.signedIn) throw new Error("יש להתחבר עם גוגל כדי לפרסם.");
+
+    const status = st.canAutoPublish ? "approved" : "pending";
+    const docData = {
+      unitKey: payload.unitKey,
+      refLabel: payload.refLabel || "",
+      partId: payload.partId || "",
+      chapter: Number(payload.chapter) || 1,
+      verse: Number(payload.verse) || 1,
+      kind: payload.kind === "h" ? "h" : "q",
+      subKind: payload.kind === "h" ? (payload.subKind === "article" ? "article" : "chidush") : "",
+      status,
+      tzarichIyun: false,
+      wasTzarichResolved: false,
+      settledReplyId: "",
+      text: payload.text,
+      html: payload.html || "",
+      format: payload.format || { font: "normal", size: 2 },
+      quote: payload.quote || null,
+      authorUid: st.user.uid,
+      authorName: cleanName(payload.author || st.profile?.displayName || "לומד"),
+      authorRank: st.rankId || "mevakesh",
+      source: payload.source || "",
+      reactions: {},
+      reactionUsers: {},
+      createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+      updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+    };
+
+    const ref = await db.collection("entries").add(docData);
+    // Update learner stats
+    if (docData.kind === "q") {
+      await bumpOwnStat("messages", 1);
+    } else if (docData.subKind === "article") {
+      await bumpOwnStat("articles", 1);
+    } else {
+      await bumpOwnStat("chidushim", 1);
+    }
+    return { id: ref.id, status };
+  }
+
+  async function updateEntryContent(entryId, payload) {
+    const st = getAuthState();
+    if (!isReady() || !st.signedIn) throw new Error("יש להתחבר עם גוגל.");
+    const patch = {
+      text: payload.text,
+      html: payload.html || "",
+      format: payload.format || { font: "normal", size: 2 },
+      authorName: cleanName(payload.author || st.profile?.displayName || "לומד"),
+      source: payload.source || "",
+      quote: payload.quote || null,
+      updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+    };
+    if (payload.kind === "h" && payload.subKind) {
+      patch.subKind = payload.subKind === "article" ? "article" : "chidush";
+    }
+    await db.collection("entries").doc(entryId).update(patch);
+  }
+
+  async function createReply(parentEntry, payload) {
+    const st = getAuthState();
+    if (!isReady() || !st.signedIn) throw new Error("יש להתחבר עם גוגל כדי להוסיף תשובה או תגובה.");
+
+    const status = st.canAutoPublish ? "approved" : "pending";
+    const docData = {
+      entryId: parentEntry.id,
+      unitKey: parentEntry.unitKey || payload.unitKey,
+      refLabel: parentEntry.refLabel || payload.refLabel || "",
+      parentKind: parentEntry.kind || "q",
+      parentAuthorUid: parentEntry.authorUid || "",
+      status,
+      settledQuestion: false,
+      text: payload.text,
+      html: payload.html || "",
+      format: payload.format || { font: "normal", size: 2 },
+      quote: payload.quote || null,
+      authorUid: st.user.uid,
+      authorName: cleanName(payload.author || st.profile?.displayName || "לומד"),
+      authorRank: st.rankId || "mevakesh",
+      source: payload.source || "",
+      reactions: {},
+      reactionUsers: {},
+      createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+      updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+    };
+
+    const ref = await db.collection("replies").add(docData);
+    await bumpOwnStat("messages", 1);
+    return { id: ref.id, status };
+  }
+
+  /* ---------- Move Question to "צריך עיון" (Meshiv & Admin ONLY) ---------- */
+  async function moveEntryToTzarich(entryId) {
+    const st = getAuthState();
+    if (!isReady() || !st.canTzarich) {
+      throw new Error("רק משיב או מנהל בית המדרש רשאים להעביר קושיה לצריך עיון.");
+    }
+    await db.collection("entries").doc(entryId).update({
+      tzarichIyun: true,
+      wasTzarichResolved: false,
+      updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+    });
+  }
+
+  /* ---------- Toggle Torah Reactions (Saved in Firestore + Stats) ---------- */
+  async function toggleReaction(collectionName, docId, reactionKey, extraSettleContext = null) {
+    const st = getAuthState();
+    if (!isReady() || !st.signedIn) {
+      throw new Error("יש להתחבר עם גוגל כדי לסמן תגובה תורנית.");
+    }
+    const uid = st.user.uid;
+    const docRef = db.collection(collectionName).doc(docId);
+    let turnedOn = false;
+    let resolvedTzarich = false;
+
+    await db.runTransaction(async tx => {
+      const snap = await tx.get(docRef);
+      if (!snap.exists) return;
+      const data = snap.data() || {};
+      const rUsers = { ...(data.reactionUsers || {}) };
+      const rCounts = { ...(data.reactions || {}) };
+      const arr = Array.isArray(rUsers[reactionKey]) ? [...rUsers[reactionKey]] : [];
+      const idx = arr.indexOf(uid);
+      if (idx === -1) {
+        arr.push(uid);
+        turnedOn = true;
+      } else {
+        arr.splice(idx, 1);
+        turnedOn = false;
+      }
+      rUsers[reactionKey] = arr;
+      rCounts[reactionKey] = arr.length;
+
+      const patch = {
+        reactions: rCounts,
+        reactionUsers: rUsers
+      };
+
+      // If clicking "יישבת לי" on a reply by question owner or moderator, mark reply settled
+      if (collectionName === "replies" && reactionKey === "yishavta" && extraSettleContext) {
+        const { parentEntry } = extraSettleContext;
+        const canSettle = st.isModerator || (parentEntry && parentEntry.authorUid === uid);
+        if (canSettle) {
+          patch.settledQuestion = turnedOn;
+        }
+      }
+      tx.update(docRef, patch);
+    });
+
+    // If turning on "יישבת לי" settled an open "צריך עיון" question, close the loop!
+    if (turnedOn && collectionName === "replies" && reactionKey === "yishavta" && extraSettleContext?.parentEntry) {
+      const pe = extraSettleContext.parentEntry;
+      const canSettle = st.isModerator || pe.authorUid === uid;
+      if (canSettle && pe.tzarichIyun && !pe.wasTzarichResolved) {
+        await db.collection("entries").doc(pe.id).update({
+          tzarichIyun: false,
+          wasTzarichResolved: true,
+          settledReplyId: docId,
+          updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+        });
+        resolvedTzarich = true;
+      }
+    }
+
+    await bumpOwnStat("reactions", turnedOn ? 1 : -1);
+    return { turnedOn, resolvedTzarich };
+  }
+
+  /* ---------- Moderation: Approve / Reject Pending Items ---------- */
+  async function setItemStatus(itemType, docId, newStatus) {
+    const st = getAuthState();
+    if (!isReady() || !st.isModerator) {
+      throw new Error("פעולה זו זמינה למשיבים ולמנהל בית המדרש בלבד.");
+    }
+    const col = itemType === "reply" ? "replies" : "entries";
+    await db.collection(col).doc(docId).update({
+      status: newStatus,
+      moderatedBy: st.user.uid,
+      updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+    });
+  }
+
+  /* ---------- Learner Profile & Admin User Management ---------- */
+  async function fetchUserProfile(uid) {
+    if (!uid) return null;
+    if (!isReady()) return profileCache.get(uid) || null;
+    try {
+      const snap = await db.collection("users").doc(uid).get();
+      if (!snap.exists) return null;
+      const d = snap.data() || {};
+      const prof = {
+        uid,
+        displayName: d.displayName || "לומד",
+        rank: d.rank || "mevakesh",
+        stats: { ...defaultStats(), ...(d.stats || {}) }
+      };
+      profileCache.set(uid, prof);
+      return prof;
+    } catch {
+      return profileCache.get(uid) || null;
+    }
+  }
+
+  async function updateOwnDisplayName(newName) {
+    const st = getAuthState();
+    if (!isReady() || !st.signedIn) throw new Error("יש להתחבר עם גוגל.");
+    if (!st.isAdmin) throw new Error("שינוי שם מתבצע באמצעות בקשה המאושרת על ידי מנהל בית המדרש.");
+    const cleaned = cleanName(newName, "");
+    if (!cleaned) throw new Error("נא להזין שם לתצוגה.");
+    await db.collection("users").doc(st.user.uid).update({
+      displayName: cleaned,
+      updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+    });
+    try {
+      await db.collection("users_private").doc(st.user.uid).set({ displayName: cleaned }, { merge: true });
+    } catch {}
+  }
+
+  /* ---------- Name Change Requests (Admin Approval Required) ---------- */
+  async function requestDisplayNameChange(requestedName) {
+    const st = getAuthState();
+    if (!isReady() || !st.signedIn) throw new Error("יש להתחבר עם גוגל כדי לשלוח בקשה לשינוי שם.");
+    const cleaned = cleanName(requestedName, "");
+    if (!cleaned || cleaned.length < 2) throw new Error("נא להזין שם מבוקש תקין (לפחות שתי אותיות).");
+    const currentName = cleanName(st.profile?.displayName || "לומד");
+    if (cleaned === currentName) throw new Error("השם המבוקש זהה לשם התצוגה הנוכחי שלך.");
+
+    const existingSnap = await db.collection("name_requests").where("uid", "==", st.user.uid).get();
+    let hasPending = false;
+    existingSnap.forEach(doc => {
+      if (doc.data()?.status === "pending") hasPending = true;
+    });
+    if (hasPending) {
+      throw new Error("כבר קיימת אצלך בקשה לשינוי שם הממתינה לאישור מנהל בית המדרש.");
+    }
+
+    const ref = await db.collection("name_requests").add({
+      uid: st.user.uid,
+      currentName,
+      requestedName: cleaned,
+      userRank: st.rankId || "mevakesh",
+      status: "pending",
+      createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+      updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+    });
+    return { id: ref.id, requestedName: cleaned, status: "pending" };
+  }
+
+  async function fetchMyNameRequests() {
+    const st = getAuthState();
+    if (!isReady() || !st.signedIn) return [];
+    try {
+      const snap = await db.collection("name_requests").where("uid", "==", st.user.uid).get();
+      const list = [];
+      snap.forEach(doc => list.push({ id: doc.id, ...doc.data() }));
+      list.sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
+      return list;
+    } catch {
+      return [];
+    }
+  }
+
+  async function resolveNameRequest(requestId, approve) {
+    const st = getAuthState();
+    if (!isReady() || !st.isAdmin) throw new Error("רק מנהל בית המדרש רשאי לאשר או לדחות בקשות שינוי שם.");
+    const reqRef = db.collection("name_requests").doc(requestId);
+    const snap = await reqRef.get();
+    if (!snap.exists) throw new Error("הבקשה לא נמצאה.");
+    const reqData = snap.data() || {};
+    const newName = cleanName(reqData.requestedName || "", "");
+
+    if (approve) {
+      if (!reqData.uid || !newName) throw new Error("פרטי הבקשה אינם תקינים.");
+      await db.collection("users").doc(reqData.uid).update({
+        displayName: newName,
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+      });
+      try {
+        await db.collection("users_private").doc(reqData.uid).set({
+          displayName: newName,
+          updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+        }, { merge: true });
+      } catch {}
+    }
+
+    await reqRef.update({
+      status: approve ? "approved" : "rejected",
+      reviewedBy: st.user.uid,
+      updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+    });
+  }
+
+  async function fetchAllUsersForAdmin() {
+    const st = getAuthState();
+    if (!isReady() || !st.isAdmin) throw new Error("גישה למנהל בית המדרש בלבד.");
+    const [uSnap, pSnap] = await Promise.all([
+      db.collection("users").get(),
+      db.collection("users_private").get().catch(() => null)
+    ]);
+    const emails = new Map();
+    if (pSnap) pSnap.forEach(d => emails.set(d.id, d.data()?.email || ""));
+    const list = [];
+    uSnap.forEach(doc => {
+      const d = doc.data() || {};
+      list.push({
+        uid: doc.id,
+        displayName: d.displayName || "לומד",
+        email: emails.get(doc.id) || "",
+        rank: d.rank || "mevakesh",
+        stats: { ...defaultStats(), ...(d.stats || {}) }
+      });
+    });
+    list.sort((a, b) => (getRankInfo(b.rank).order - getRankInfo(a.rank).order) || a.displayName.localeCompare(b.displayName, "he"));
+    return list;
+  }
+
+  async function setUserRank(targetUid, newRank) {
+    const st = getAuthState();
+    if (!isReady() || !st.isAdmin) throw new Error("רק מנהל בית המדרש יכול לשנות דרגות.");
+    if (!ASSIGNABLE_RANKS.includes(newRank)) throw new Error("דרגה לא תקינה.");
+    await db.collection("users").doc(targetUid).update({
+      rank: newRank,
+      updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+    });
+  }
+
+  /* ---------- Reports (Create by Anyone, View/Delete by Admin ONLY) ---------- */
+  async function submitReport(payload) {
+    if (!isReady()) throw new Error("אין חיבור לענן כרגע.");
+    const st = getAuthState();
+    await db.collection("reports").add({
+      text: payload.text,
+      context: payload.context || "",
+      ref: payload.ref || "",
+      meta: payload.meta || {},
+      reporterUid: st.signedIn ? st.user.uid : null,
+      reporterName: st.signedIn ? (st.profile?.displayName || "לומד") : "קורא",
+      createdAt: firebase.firestore.FieldValue.serverTimestamp()
+    });
+  }
+
+  async function fetchReportsForAdmin() {
+    const st = getAuthState();
+    if (!isReady() || !st.isAdmin) throw new Error("גישה למנהל בית המדרש בלבד.");
+    const snap = await db.collection("reports").get();
+    const list = [];
+    snap.forEach(doc => list.push({ id: doc.id, ...doc.data() }));
+    list.sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
+    return list;
+  }
+
+  async function deleteReport(reportId) {
+    const st = getAuthState();
+    if (!isReady() || !st.isAdmin) throw new Error("גישה למנהל בית המדרש בלבד.");
+    await db.collection("reports").doc(reportId).delete();
+  }
+
+  /* ---------- Personal Study Progress Tracker (study_progress/{uid}) ---------- */
+  function getStudyProgress() {
+    return {
+      tanakh: { ...(studyProgress.tanakh || {}) },
+      bavli: { ...(studyProgress.bavli || {}) },
+      yerushalmi: { ...(studyProgress.yerushalmi || {}) },
+      mishnah: { ...(studyProgress.mishnah || {}) }
+    };
+  }
+
+  function notifyProgress() {
+    const snap = getStudyProgress();
+    for (const fn of progressListeners) {
+      try { fn(snap); } catch {}
+    }
+  }
+
+  function onProgressChange(fn) {
+    progressListeners.push(fn);
+    try { fn(getStudyProgress()); } catch {}
+    return () => { progressListeners = progressListeners.filter(f => f !== fn); };
+  }
+
+  function isUnitCompleted(corpus, tractateId, unitNum) {
+    const arr = studyProgress?.[corpus]?.[tractateId];
+    return Array.isArray(arr) && arr.includes(Number(unitNum));
+  }
+
+  async function saveStudyProgressDoc() {
+    const st = getAuthState();
+    if (!isReady() || !st.signedIn) throw new Error("יש להתחבר עם גוגל כדי לשמור את לוח הסימון.");
+    await db.collection("study_progress").doc(st.user.uid).set({
+      uid: st.user.uid,
+      tanakh: studyProgress.tanakh || {},
+      bavli: studyProgress.bavli || {},
+      yerushalmi: studyProgress.yerushalmi || {},
+      mishnah: studyProgress.mishnah || {},
+      updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+    }, { merge: true });
+  }
+
+  async function toggleStudyUnit(corpus, tractateId, unitNum) {
+    const st = getAuthState();
+    if (!isReady() || !st.signedIn) throw new Error("יש להתחבר עם גוגל כדי לסמן לימוד.");
+    if (!["tanakh", "bavli", "yerushalmi", "mishnah"].includes(corpus)) throw new Error("סוג מקור לא תקין.");
+    const num = Number(unitNum);
+    const map = { ...(studyProgress[corpus] || {}) };
+    const cur = Array.isArray(map[tractateId]) ? [...map[tractateId]] : [];
+    const idx = cur.indexOf(num);
+    let completed = false;
+    if (idx === -1) {
+      cur.push(num);
+      cur.sort((a, b) => a - b);
+      completed = true;
+    } else {
+      cur.splice(idx, 1);
+      completed = false;
+    }
+    if (cur.length) map[tractateId] = cur;
+    else delete map[tractateId];
+
+    studyProgress = { ...studyProgress, [corpus]: map };
+    notifyProgress();
+    await saveStudyProgressDoc();
+    return { completed };
+  }
+
+  async function setTractateUnits(corpus, tractateId, unitsArray) {
+    const st = getAuthState();
+    if (!isReady() || !st.signedIn) throw new Error("יש להתחבר עם גוגל כדי לעדכן את לוח הסימון.");
+    if (!["tanakh", "bavli", "yerushalmi", "mishnah"].includes(corpus)) throw new Error("סוג מקור לא תקין.");
+    const map = { ...(studyProgress[corpus] || {}) };
+    const clean = [...new Set((unitsArray || []).map(Number).filter(n => Number.isFinite(n) && n > 0))].sort((a, b) => a - b);
+    if (clean.length) map[tractateId] = clean;
+    else delete map[tractateId];
+
+    studyProgress = { ...studyProgress, [corpus]: map };
+    notifyProgress();
+    await saveStudyProgressDoc();
+  }
+
+  /* ---------- Personal Area: My Messages & Received Torah Reactions ---------- */
+  async function fetchUserActivity(uid) {
+    if (!uid || !isReady()) return { items: [], receivedBreakdown: {}, totalReceived: 0 };
+    const st = getAuthState();
+    const isSelf = st.signedIn && st.user?.uid === uid;
+    // Own account can read all statuses (approved/pending/rejected); others only approved
+    const entriesQuery = isSelf
+      ? db.collection("entries").where("authorUid", "==", uid)
+      : db.collection("entries").where("authorUid", "==", uid).where("status", "==", "approved");
+    const repliesQuery = isSelf
+      ? db.collection("replies").where("authorUid", "==", uid)
+      : db.collection("replies").where("authorUid", "==", uid).where("status", "==", "approved");
+
+    const [eSnap, rSnap] = await Promise.all([
+      entriesQuery.get().catch(() => null),
+      repliesQuery.get().catch(() => null)
+    ]);
+
+    const items = [];
+    const receivedBreakdown = {};
+    let totalReceived = 0;
+
+    const collect = (snap, itemType) => {
+      if (!snap) return;
+      snap.forEach(doc => {
+        const d = doc.data() || {};
+        const reacts = d.reactions || {};
+        let itemTotal = 0;
+        for (const [k, v] of Object.entries(reacts)) {
+          const n = Number(v) || 0;
+          if (n > 0) {
+            itemTotal += n;
+            receivedBreakdown[k] = (receivedBreakdown[k] || 0) + n;
+            totalReceived += n;
+          }
+        }
+        items.push({ id: doc.id, itemType, ...d, totalReactions: itemTotal });
+      });
+    };
+
+    collect(eSnap, "entry");
+    collect(rSnap, "reply");
+    items.sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
+
+    return { items, receivedBreakdown, totalReceived };
+  }
+
+  /* ---------- Home Page Recent Approved Highlights ---------- */
+  async function fetchRecentApprovedHighlights() {
+    if (!isReady()) return [];
+    try {
+      const snap = await db.collection("entries").where("status", "==", "approved").limit(80).get();
+      const list = [];
+      snap.forEach(doc => list.push({ id: doc.id, ...doc.data() }));
+      list.sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
+      return list;
+    } catch {
+      return [];
+    }
+  }
+
+  return {
+    init: safeInit,
+    isReady,
+    getAuthState,
+    onAuthChange,
+    onPendingChange,
+    onProgressChange,
+    getStudyProgress,
+    isUnitCompleted,
+    toggleStudyUnit,
+    setTractateUnits,
+    fetchUserActivity,
+    signInWithGoogle,
+    signOut,
+    subscribeUnit,
+    createEntry,
+    updateEntryContent,
+    createReply,
+    moveEntryToTzarich,
+    toggleReaction,
+    setItemStatus,
+    fetchUserProfile,
+    updateOwnDisplayName,
+    requestDisplayNameChange,
+    fetchMyNameRequests,
+    resolveNameRequest,
+    fetchAllUsersForAdmin,
+    setUserRank,
+    submitReport,
+    fetchReportsForAdmin,
+    deleteReport,
+    fetchRecentApprovedHighlights
+  };
+})();

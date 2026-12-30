@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>בית המדרש הדיגיטלי | הספרייה התורנית</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=David+Libre:wght@400;700&family=Frank+Ruhl+Libre:wght@400;500;700&family=Gveret+Levin&family=Heebo:wght@400;500;600;700&family=Noto+Rashi+Hebrew:wght@400;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="top-inner">
+      <a class="brand" href="#home" aria-label="בית המדרש, דף הבית">
+        <svg viewBox="0 0 48 48" aria-hidden="true"><path d="M24 13c-6-4-12-5-19-3v25c7-2 13-1 19 3 6-4 12-5 19-3V10c-7-2-13-1-19 3Z"/><path d="M24 13v25M10 16c4-1 8 0 11 2m-11 5c4-1 8 0 11 2m17-9c-4-1-8 0-11 2m11 5c-4-1-8 0-11 2"/></svg>
+        <span>בית המדרש</span>
+      </a>
+      <div class="top-search" id="searchBox">
+        <div class="search-field">
+          <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input id="globalSearch" type="search" placeholder="חיפוש פסוק, מילה או ספר (גם בלי ניקוד)..." aria-label="חיפוש בספרייה התורנית" autocomplete="off">
+          <button id="searchClear" class="search-clear" type="button" aria-label="ניקוי חיפוש" hidden>×</button>
+        </div>
+        <div id="searchResults" class="search-results" role="region" aria-label="תוצאות חיפוש" hidden></div>
+      </div>
+      <div class="top-actions">
+        <a class="home-link" href="#home">דף הבית</a>
+        <a class="home-link" href="#welcome">על האתר</a>
+        <button id="libraryMenu" class="library-menu" aria-label="פתיחת בחירת מקור" title="בחירת מקור אחר"><span>ספרייה</span><b aria-hidden="true">···</b></button>
+        <div id="authArea" class="auth-area"></div>
+      </div>
+    </div>
+  </header>
+  <main id="app"></main>
+  <footer class="footer">בית המדרש <span>·</span> מקורות מתוך <a href="https://www.sefaria.org/" target="_blank" rel="noreferrer">ספריא</a> · פרטי הנוסח והרישיון מופיעים ליד המקור. הטקסטים הותאמו לתצוגה ולחלוקה לקטעים.</footer>
+  <dialog id="picker"><div class="dialog-head"><h2 id="pickerTitle"></h2><button class="close" data-close="picker" aria-label="סגירה">×</button></div><div id="pickerBody"></div></dialog>
+  <dialog id="editor">
+    <form id="editForm">
+      <div class="dialog-head"><h2 id="editTitle"></h2><button type="button" class="close" data-close="editor" aria-label="סגירה">×</button></div>
+      <div id="editSubKindWrap" class="form-choice-wrap" hidden>
+        <div class="choice-pills" role="radiogroup" aria-label="סוג הרשומה">
+          <label class="choice-pill"><input type="radio" name="editSubKind" value="chidush" checked><span>חידוש</span></label>
+          <label class="choice-pill"><input type="radio" name="editSubKind" value="article"><span>מאמר</span></label>
+        </div>
+      </div>
+      <div id="editQuotePreview" class="quoted-block editor-quote-preview" hidden>
+        <div id="editQuoteText" class="quoted-text"></div>
+        <div class="quoted-foot">
+          <span id="editQuoteEnd" class="quoted-end"></span>
+          <button id="removeEditQuote" type="button" class="quiet-report-btn">הסר ציטוט</button>
+        </div>
+      </div>
+      <div class="editor-field-block">
+        <span class="editor-field-label">תוכן</span>
+        <div class="format-toolbar" role="toolbar" aria-label="סרגל גופנים ועיצוב">
+          <select id="editFont" class="format-select" aria-label="בחירת גופן">
+            <option value="normal">רגיל</option>
+            <option value="handwriting">כתב יד</option>
+            <option value="stam">ספר תורה</option>
+            <option value="rashi">כתב רש״י</option>
+          </select>
+          <button id="fmtIncSize" type="button" class="format-btn" title="הגדל גופן">הגדל גופן</button>
+          <button id="fmtDecSize" type="button" class="format-btn" title="הקטן גופן">הקטן גופן</button>
+          <button id="fmtBold" type="button" class="format-btn" title="הדגשה">הדגשה</button>
+          <button id="fmtUnderline" type="button" class="format-btn" title="קו תחתון">קו תחתון</button>
+        </div>
+        <div id="editRichText" class="rich-editor font-normal size-2" contenteditable="true" role="textbox" aria-multiline="true" aria-label="תוכן" data-placeholder="כתבו כאן..."></div>
+      </div>
+      <label>שם הכותב<input id="editAuthor" placeholder="שם או כינוי"></label>
+      <label>מראה מקום, אם יש<input id="editSource" placeholder="למשל רש״י לבראשית א׳, א׳"></label>
+      <p class="form-note">הרשומה נשמרת בענן (ללא אימוג׳ים).</p>
+      <button class="primary" type="submit">שמירה</button>
+    </form>
+  </dialog>
+  <dialog id="learnerCardDialog">
+    <div class="dialog-head">
+      <h2>כרטיס לומד</h2>
+      <button type="button" class="close" data-close="learnerCardDialog" aria-label="סגירה">×</button>
+    </div>
+    <div id="learnerCardBody"></div>
+  </dialog>
+  <dialog id="adminDialog">
+    <div class="dialog-head">
+      <h2 id="adminDialogTitle">אישור הודעות וניהול</h2>
+      <button type="button" class="close" data-close="adminDialog" aria-label="סגירה">×</button>
+    </div>
+    <div id="adminDialogTabs" class="tabs admin-tabs"></div>
+    <div id="adminDialogBody"></div>
+  </dialog>
+  <dialog id="reportDialog">
+    <form id="reportForm">
+      <div class="dialog-head"><h2>דיווח על בעיה</h2><button type="button" class="close" data-close="reportDialog" aria-label="סגירה">×</button></div>
+      <p id="reportContext" class="form-note"></p>
+      <label>פירוט קצר<textarea id="reportText" required rows="4" placeholder="כתבו בחופשיות מה צריך תיקון (לשון לא נקייה, טעות בסיווג מפרש, טעות טקסט וכדומה)..."></textarea></label>
+      <button class="primary" type="submit">שליחת דיווח</button>
+    </form>
+  </dialog>
+  <dialog id="rulesDialog">
+    <div class="dialog-head"><h2>כללי בית המדרש</h2><button type="button" class="close" data-close="rulesDialog" aria-label="סגירה">×</button></div>
+    <p class="rules-intro">רגע לפני שכותבים בפעם הראשונה — שלושה כללים קצרים ששומרים על אווירת הלימוד של כולנו:</p>
+    <ul class="rules-list">
+      <li><strong>כבוד הדדי ולשון נקייה:</strong> כותבים מתוך אהבת תורה וכבוד לכל לומד ולמפרשים, גם כשחולקים או מקשים.</li>
+      <li><strong>חידוש מול מאמר:</strong> ״חידוש״ הוא רעיון או הערה ממוקדת על הקטע; ״מאמר״ מתאים לעיון רחב ומסודר יותר.</li>
+      <li><strong>מתי להעביר ל״צריך עיון״:</strong> כל שאלה נפתחת כשאלה רגילה; קושיה שנשארה פתוחה וקשה אפשר להעביר ל״צריך עיון״, וכשמגיעה תשובה מיישבת לוחצים על ״יישבת לי״.</li>
+    </ul>
+    <button id="acceptRulesBtn" class="primary full" type="button">קראתי והבנתי, ממשיכים לכתוב</button>
+  </dialog>
+  <div id="quotePopover" class="quote-popover" hidden>
+    <button id="quoteAskBtn" type="button">שאל על הציטוט הזה</button>
+  </div>
+  <div id="globalToast" class="global-toast" role="status" aria-live="polite" hidden></div>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+  <script src="library.js"></script>
+  <script>const DATA_ROOT="data/";const ASSET_ROOT="assets/";</script>
+  <script src="catalog.js"></script>
+  <script src="mishnah-catalog.js"></script>
+  <script src="commentators.js"></script>
+  <script src="sefaria.js"></script>
+  <script src="firebase-config.js"></script>
+  <script src="cloud.js"></script>
+  <script src="study-calendar.js"></script>
+  <script src="welcome.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
