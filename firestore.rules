@@ -1,0 +1,200 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwnerEmail() {
+      return isSignedIn()
+        && request.auth.token.email != null
+        && request.auth.token.email == 'eyalvayzgan1234@gmail.com';
+    }
+
+    function userDocExists() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function myRank() {
+      return isOwnerEmail()
+        ? 'admin'
+        : (userDocExists()
+            ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.rank
+            : 'mevakesh');
+    }
+
+    function isAdmin() {
+      return isOwnerEmail() || myRank() == 'admin';
+    }
+
+    function isModerator() {
+      return isAdmin() || myRank() == 'meshiv';
+    }
+
+    function canAutoPublish() {
+      return isModerator() || myRank() == 'avrech';
+    }
+
+    function isValidAssignableRank(r) {
+      return r in ['mevakesh', 'avrech', 'meshiv'];
+    }
+
+    /* פרופיל ציבורי, דרגה וסטטיסטיקות של לומדים */
+    match /users/{uid} {
+      allow read: if true;
+
+      allow create: if isSignedIn()
+        && request.auth.uid == uid
+        && (
+          request.resource.data.rank == 'mevakesh'
+          || (isOwnerEmail() && request.resource.data.rank == 'admin')
+        );
+
+      allow update: if isSignedIn() && (
+        /* מנהל בית המדרש יכול לשנות דרגה של לומדים אחרים */
+        (isAdmin()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['rank', 'updatedAt'])
+          && isValidAssignableRank(request.resource.data.rank))
+        /* מנהל בית המדרש יכול לאשר ולעדכן שם תצוגה של לומד או של עצמו */
+        || (isAdmin()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+          && request.resource.data.displayName is string
+          && request.resource.data.displayName.size() > 0
+          && request.resource.data.displayName.size() <= 60)
+        /* המשתמש עצמו יכול לעדכן סטטיסטיקות בלבד (לעולם לא לשנות לעצמו דרגה או שם תצוגה ישירות) */
+        || (request.auth.uid == uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stats', 'updatedAt'])
+          && request.resource.data.rank == resource.data.rank
+          && request.resource.data.displayName == resource.data.displayName)
+        /* בעל האתר מקבל אוטומטית דרגת מנהל בית המדרש */
+        || (request.auth.uid == uid
+          && isOwnerEmail()
+          && request.resource.data.rank == 'admin')
+      );
+
+      allow delete: if false;
+    }
+
+    /* פרטי אימייל פרטיים - קריאה ללומד עצמו ולמנהל בית המדרש בלבד */
+    match /users_private/{uid} {
+      allow read: if isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow create: if isSignedIn() && request.auth.uid == uid;
+      allow update: if isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow delete: if false;
+    }
+
+    /* בקשות לשינוי שם תצוגה - המשתמש יוצר בקשה משלו, ורק מנהל בית המדרש מאשר או דוחה */
+    match /name_requests/{requestId} {
+      allow read: if isSignedIn() && (resource.data.uid == request.auth.uid || isAdmin());
+
+      allow create: if isSignedIn()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.status == 'pending'
+        && request.resource.data.requestedName is string
+        && request.resource.data.requestedName.size() >= 2
+        && request.resource.data.requestedName.size() <= 60;
+
+      allow update: if isAdmin()
+        && request.resource.data.status in ['approved', 'rejected'];
+
+      allow delete: if isAdmin();
+    }
+
+    /* לוח סימון לימוד אישי (יומן הספקים) - קריאה וכתיבה לבעל החשבון בלבד */
+    match /study_progress/{uid} {
+      allow read, create, update, delete: if isSignedIn() && request.auth.uid == uid;
+    }
+
+    /* התראות פנימיות למשתמשים */
+    match /notifications/{notifId} {
+      allow read: if isSignedIn() && resource.data.recipientUid == request.auth.uid;
+
+      allow create: if isSignedIn()
+        && request.resource.data.recipientUid is string
+        && request.resource.data.recipientUid.size() > 0
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0
+        && request.resource.data.title.size() <= 160
+        && request.resource.data.isRead == false;
+
+      allow update: if isSignedIn()
+        && resource.data.recipientUid == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead'])
+        && request.resource.data.isRead is bool;
+
+      allow delete: if isSignedIn() && resource.data.recipientUid == request.auth.uid;
+    }
+
+    /* שאלות, חידושים ומאמרים */
+    match /entries/{entryId} {
+      allow read: if resource.data.status == 'approved'
+        || (isSignedIn() && (resource.data.authorUid == request.auth.uid || isModerator()));
+
+      allow create: if isSignedIn()
+        && request.resource.data.authorUid == request.auth.uid
+        && request.resource.data.tzarichIyun == false
+        && request.resource.data.wasTzarichResolved == false
+        && (
+          (canAutoPublish() && request.resource.data.status == 'approved')
+          || (!canAutoPublish() && request.resource.data.status == 'pending')
+        );
+
+      allow update: if isSignedIn() && (
+        /* משיב ומנהל בית המדרש: אישור/דחייה, העברה לצריך עיון, סגירת מעגל, או סימון תגובה */
+        isModerator()
+        /* בעל ההודעה: עריכת תוכן בלבד (ללא שינוי סטטוס וללא העברה לצריך עיון) */
+        || (resource.data.authorUid == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'html', 'format', 'authorName', 'source', 'quote', 'subKind', 'updatedAt'])
+          && request.resource.data.status == resource.data.status
+          && request.resource.data.tzarichIyun == resource.data.tzarichIyun)
+        /* בעל הקושיה: סגירת מעגל כשלוחץ "יישבת לי" על תשובה לקושיה שלו ב"צריך עיון" */
+        || (resource.data.authorUid == request.auth.uid
+          && resource.data.tzarichIyun == true
+          && request.resource.data.tzarichIyun == false
+          && request.resource.data.wasTzarichResolved == true
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['tzarichIyun', 'wasTzarichResolved', 'settledReplyId', 'updatedAt']))
+        /* כל לומד מחובר: סימונים תורניים בלבד */
+        || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactions', 'reactionUsers'])
+      );
+
+      allow delete: if isAdmin();
+    }
+
+    /* תשובות ותגובות על שאלות, חידושים ומאמרים */
+    match /replies/{replyId} {
+      allow read: if resource.data.status == 'approved'
+        || (isSignedIn() && (resource.data.authorUid == request.auth.uid || isModerator()));
+
+      allow create: if isSignedIn()
+        && request.resource.data.authorUid == request.auth.uid
+        && request.resource.data.settledQuestion == false
+        && (
+          (canAutoPublish() && request.resource.data.status == 'approved')
+          || (!canAutoPublish() && request.resource.data.status == 'pending')
+        );
+
+      allow update: if isSignedIn() && (
+        /* משיב ומנהל בית המדרש */
+        isModerator()
+        /* בעל הקושיה יכול לסמן תשובה כמיישבת ("יישבת לי") */
+        || (resource.data.parentAuthorUid == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactions', 'reactionUsers', 'settledQuestion']))
+        /* כל לומד מחובר: סימונים תורניים בלבד */
+        || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactions', 'reactionUsers'])
+      );
+
+      allow delete: if isAdmin();
+    }
+
+    /* דיווחים - שליחה חופשית, קריאה ומחיקה למנהל בית המדרש בלבד */
+    match /reports/{reportId} {
+      allow create: if request.resource.data.text is string
+        && request.resource.data.text.size() > 0
+        && request.resource.data.text.size() <= 2000;
+      allow read, delete: if isAdmin();
+      allow update: if false;
+    }
+  }
+}

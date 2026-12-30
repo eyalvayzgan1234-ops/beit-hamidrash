@@ -420,13 +420,14 @@ function formatEntryRefShort(entry){
   return part.name+" · "+chLbl+" · "+uLbl+" "+heb(v);
 }
 
-function entryHref(entry){
+function entryHref(entry,focusId=""){
   const partId=entry?.partId||String(entry?.unitKey||"").split(":")[0];
   const ch=Number(entry?.chapter)||Number(String(entry?.unitKey||"").split(":")[1])||1;
   const v=Number(entry?.verse)||Number(String(entry?.unitKey||"").split(":")[2])||1;
   if(!partId||!lookup.has(partId))return "#home";
   const tab=(entry.kind==="h"||entry.parentKind==="h")?"/innovations":"/discussion";
-  return readUrl(partId,ch,v)+tab;
+  const targetFocus=focusId||entry?.id||"";
+  return readUrl(partId,ch,v)+tab+(targetFocus?"?focus="+enc(targetFocus):"");
 }
 
 function entrySnippet(entry,maxLen=135){
@@ -1219,8 +1220,17 @@ function checkCommentarySelection(){
 function tabRoute(){return panelTab==="c"?"commentary":panelTab==="h"?"innovations":"discussion";}
 function displayText(s){return showCantillation?s:s.replace(/[\u0591-\u05AF\u05BD]/g,"");}
 
+let pendingFocusItemId="";
+
 function locationInfo(){
-  const p=(location.hash||"#welcome").slice(1).split("/").map(decodeURIComponent);
+  const rawHash=(location.hash||"#welcome").slice(1);
+  const [pathPart,queryPart=""]=rawHash.split("?");
+  const params=new URLSearchParams(queryPart);
+  const focusId=params.get("focus")||"";
+  const p=pathPart.split("/").map(decodeURIComponent);
+  if(p[0]==="personal"){
+    return {view:"personal",personalTab:p[1]||"messages"};
+  }
   if(p[0]==="daf-yomi"&&typeof StudyCalendar!=="undefined"){
     const {daf}=StudyCalendar.getScheduleSync();
     if(daf&&lookup.has(daf.tractateId)){
@@ -1228,7 +1238,7 @@ function locationInfo(){
       const chapter=Math.max(1,daf.chapterA||1);
       const verses=part.chapters?.[chapter-1];
       if(!verses||!verses.length)return {view:"loading",book,part,chapter};
-      return {view:"read",book,part,chapter,verse:1,verses,hasExplicitVerse:true,commentary:true,innovations:false,discussion:false,isDafYomiRoute:true};
+      return {view:"read",book,part,chapter,verse:1,verses,hasExplicitVerse:true,commentary:true,innovations:false,discussion:false,isDafYomiRoute:true,focusId};
     }
   }
   if(p[0]!=="read"||!lookup.has(p[1]))return {view:p[0]||"home"};
@@ -1241,7 +1251,7 @@ function locationInfo(){
   const hasExplicitVerse=rawVerse!==undefined&&rawVerse!=="";
   const parsedVerse=hasExplicitVerse?Number(rawVerse):(!panelClosed&&verses.length?1:0);
   const verse=Math.max(0,Math.min(verses.length,Number.isFinite(parsedVerse)?parsedVerse:0));
-  return {view:"read",book,part,chapter,verse,verses,hasExplicitVerse,commentary:p[4]==="commentary",innovations:p[4]==="innovations",discussion:p[4]==="discussion"};
+  return {view:"read",book,part,chapter,verse,verses,hasExplicitVerse,commentary:p[4]==="commentary",innovations:p[4]==="innovations",discussion:p[4]==="discussion",focusId};
 }
 function chapterName(info){return info.part.labels?.[info.chapter-1]||(info.book.sample?info.part.section:"פרק "+heb(info.chapter));}
 function unitName(info){
@@ -1935,12 +1945,121 @@ let cloudUnitKey="";
 let cloudEntries=[];
 let cloudLoaded=false;
 let pendingModData={entries:[],replies:[],nameRequests:[],messageTotal:0,total:0};
+let notificationsData={items:[],unreadCount:0};
+let notifDropdownOpen=false;
 let adminActiveTab="pending";
+
+const bellIconSvg='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 17h5l-1.4-1.4A2 2 0 0 1 18 14.2V11a6 6 0 1 0-12 0v3.2c0 .5-.2 1-.6 1.4L4 17h5m6 0a3 3 0 0 1-6 0m6 0H9"/></svg>';
+
+function formatRelativeHebrewTime(ts){
+  if(!ts)return "עכשיו";
+  const ms=typeof ts.toMillis==="function"?ts.toMillis():(typeof ts.seconds==="number"?ts.seconds*1000:Number(ts)||0);
+  if(!ms)return "עכשיו";
+  const diffSec=Math.max(0,Math.floor((Date.now()-ms)/1000));
+  if(diffSec<60)return "לפני רגע";
+  const diffMin=Math.floor(diffSec/60);
+  if(diffMin<60)return diffMin===1?"לפני דקה":"לפני "+diffMin+" דקות";
+  const diffHr=Math.floor(diffMin/60);
+  if(diffHr<24)return diffHr===1?"לפני שעה":"לפני "+diffHr+" שעות";
+  const diffDays=Math.floor(diffHr/24);
+  if(diffDays===1)return "אתמול";
+  if(diffDays<7)return "לפני "+diffDays+" ימים";
+  return new Date(ms).toLocaleDateString("he-IL");
+}
+
+function navigateToNotification(notif){
+  notifDropdownOpen=false;
+  renderAuthBar();
+  if(notif?.id&&typeof CloudService!=="undefined"){
+    CloudService.markNotificationRead(notif.id);
+  }
+  const target=notif?.targetHash||"#home";
+  if(target==="#admin/pending"){openAdminDialog("pending");return;}
+  if(target==="#admin/names"){openAdminDialog("names");return;}
+  if(target==="#admin/reports"){openAdminDialog("reports");return;}
+  if(target.startsWith("#personal")){
+    location.hash=target;
+    return;
+  }
+  panelClosed=false;
+  location.hash=target;
+}
+
+function closeNotifDropdown(){
+  if(!notifDropdownOpen)return;
+  notifDropdownOpen=false;
+  const dd=document.querySelector(".notif-dropdown");
+  if(dd)dd.hidden=true;
+  const btn=document.querySelector(".notif-bell-btn");
+  if(btn)btn.setAttribute("aria-expanded","false");
+}
+
+function buildNotifBellWidget(){
+  const wrap=node("div","notif-wrap");
+  const bellBtn=button("","notif-bell-btn"+(notificationsData.unreadCount>0?" has-unread":""),ev=>{
+    ev.stopPropagation();
+    notifDropdownOpen=!notifDropdownOpen;
+    const dd=wrap.querySelector(".notif-dropdown");
+    if(dd)dd.hidden=!notifDropdownOpen;
+    bellBtn.setAttribute("aria-expanded",String(notifDropdownOpen));
+  });
+  bellBtn.setAttribute("aria-label","התראות"+(notificationsData.unreadCount>0?" ("+notificationsData.unreadCount+" חדשות)":""));
+  bellBtn.setAttribute("aria-expanded",String(notifDropdownOpen));
+  bellBtn.title="התראות";
+  bellBtn.innerHTML=bellIconSvg;
+  if(notificationsData.unreadCount>0){
+    bellBtn.append(node("span","notif-badge",notificationsData.unreadCount>99?"99+":String(notificationsData.unreadCount)));
+  }
+
+  const dd=node("div","notif-dropdown");
+  dd.hidden=!notifDropdownOpen;
+  dd.setAttribute("role","region");
+  dd.setAttribute("aria-label","רשימת התראות");
+
+  const head=node("div","notif-dd-head");
+  head.append(node("strong","","התראות"));
+  if(notificationsData.unreadCount>0){
+    head.append(button("סמן הכל כנקרא","notif-mark-all-btn",async ev=>{
+      ev.stopPropagation();
+      await CloudService.markAllNotificationsRead();
+    }));
+  }
+  dd.append(head);
+
+  const listWrap=node("div","notif-dd-list");
+  const items=notificationsData.items||[];
+  const unread=items.filter(n=>!n.isRead);
+  const read=items.filter(n=>n.isRead);
+
+  if(!items.length){
+    listWrap.append(node("p","notif-empty","אין התראות עדיין."));
+  }else{
+    const appendGroup=(label,arr,isUnread)=>{
+      if(!arr.length)return;
+      listWrap.append(node("div","notif-group-title",label));
+      for(const n of arr){
+        const row=button("","notif-item"+(isUnread?" is-unread":" is-read"),()=>navigateToNotification(n));
+        const top=node("div","notif-item-top");
+        if(isUnread)top.append(node("span","notif-unread-dot",""));
+        top.append(node("strong","notif-item-title",stripEmojis(n.title||"התראה")));
+        row.append(top);
+        if(n.body)row.append(node("p","notif-item-body",stripEmojis(n.body)));
+        row.append(node("span","notif-item-time",formatRelativeHebrewTime(n.createdAt)));
+        listWrap.append(row);
+      }
+    };
+    appendGroup("חדשות ("+unread.length+")",unread,true);
+    appendGroup("נקראו",read,false);
+  }
+  dd.append(listWrap);
+  wrap.append(bellBtn,dd);
+  return wrap;
+}
 
 function getAuth(){
   return typeof CloudService!=="undefined"
     ? CloudService.getAuthState()
-    : {ready:false,signedIn:false,user:null,profile:null,rankId:null,rank:null,isModerator:false,isAdmin:false,canTzarich:false,canAutoPublish:false};
+    : {ready:false,authResolved:false,signedIn:false,user:null,profile:null,rankId:null,rank:null,isModerator:false,isAdmin:false,canTzarich:false,canAutoPublish:false};
 }
 
 async function handleGoogleLogin(){
@@ -1960,22 +2079,28 @@ function renderAuthBar(){
   if(!box)return;
   box.replaceChildren();
   const st=getAuth();
-  if(!st.ready){
-    box.append(button("התחברות עם גוגל","auth-login-btn",handleGoogleLogin));
-    return;
-  }
-  if(!st.signedIn){
+  if(!st.ready||!st.signedIn){
     box.append(button("התחברות עם גוגל","auth-login-btn",handleGoogleLogin));
     return;
   }
 
-  // User chip with display name + rank badge -> opens own Learner Card
+  // פעמון התראות בזמן אמת ליד שם המשתמש
+  box.append(buildNotifBellWidget());
+
+  // כפתור ברור "האזור האישי שלי" שפותח עמוד מלא בכרטיסייה נפרדת (_blank, noopener)
+  const personalLink=link("האזור האישי שלי","#personal","auth-personal-btn");
+  personalLink.target="_blank";
+  personalLink.rel="noopener noreferrer";
+  personalLink.title="פתיחת עמוד האזור האישי שלי בכרטיסייה נפרדת";
+  box.append(personalLink);
+
+  // תגית שם המשתמש (פותחת את החלונית הקיימת ללא שינוי מהותי)
   const chip=button("","auth-user-chip",()=>openLearnerCard(st.user.uid,st.profile?.displayName,st.rankId));
   chip.append(
     node("span","",stripEmojis(st.profile?.displayName||"לומד")),
     node("span","rank-badge rank-"+(st.rankId||"mevakesh"),getRankLabel(st.rankId))
   );
-  chip.title="פתיחת כרטיס הלומד שלי";
+  chip.title="פתיחת חלונית כרטיס הלומד שלי";
   box.append(chip);
 
   // Moderation / Admin button ONLY for משיב and מנהל בית המדרש
@@ -1989,6 +2114,7 @@ function renderAuthBar(){
   }
 
   box.append(button("יציאה","auth-logout-btn",async ()=>{
+    notifDropdownOpen=false;
     await CloudService.signOut();
     showToast("התנתקת מבית המדרש.");
   }));
@@ -2274,7 +2400,7 @@ function renderPersonalTrackerTab(container){
   container.append(manualDet);
 }
 
-function renderPersonalMessagesTab(container,activity){
+function renderPersonalMessagesTab(container,activity,isPage=false){
   container.replaceChildren();
   const items=activity?.items||[];
   if(!items.length){
@@ -2302,21 +2428,50 @@ function renderPersonalMessagesTab(container,activity){
     head.append(tags);
 
     const refLbl=formatEntryRefShort(item);
+    const directHref=entryHref(item,item.id);
     if(refLbl){
-      const jump=link(refLbl+" ←",entryHref(item),"text-btn");
-      jump.onclick=()=>$("learnerCardDialog")?.close();
+      const jump=link(refLbl+" ←",directHref,"source-jump-link");
+      jump.onclick=()=>{panelClosed=false;if(!isPage)$("learnerCardDialog")?.close();};
       head.append(jump);
     }
     card.append(head,node("p","personal-item-text",entrySnippet(item,180)));
+
+    // אם מישהו ענה להודעה שלי — הצגת שורה קצרה (למשל "שמעון ענה") עם קישור ישיר לתשובה
+    const replies=Array.isArray(item.incomingReplies)?item.incomingReplies:[];
+    if(replies.length){
+      const repWrap=node("div","personal-replies-strip");
+      const shownReplies=replies.slice(0,3);
+      for(const r of shownReplies){
+        const rName=stripEmojis(r.authorName||"לומד");
+        const verb=item.kind==="h"?"הגיב":"ענה";
+        const rHref=entryHref(item,r.id);
+        const rRow=link("",rHref,"personal-reply-link");
+        rRow.append(
+          node("strong","",rName+" "+verb+":"),
+          node("span","personal-reply-snippet",entrySnippet(r,85)),
+          node("span","personal-reply-arrow","צפייה בתשובה ←")
+        );
+        rRow.onclick=()=>{panelClosed=false;if(!isPage)$("learnerCardDialog")?.close();};
+        repWrap.append(rRow);
+      }
+      if(replies.length>shownReplies.length){
+        const moreLink=link("ועוד "+(replies.length-shownReplies.length)+" תגובות נוספות ←",directHref,"text-btn");
+        moreLink.onclick=()=>{panelClosed=false;if(!isPage)$("learnerCardDialog")?.close();};
+        repWrap.append(moreLink);
+      }
+      card.append(repWrap);
+    }
+
     list.append(card);
   }
   container.append(list);
 }
 
-function renderPersonalReactionsTab(container,activity){
+function renderPersonalReactionsTab(container,activity,isPage=false){
   container.replaceChildren();
   const total=activity?.totalReceived||0;
   const breakdown=activity?.receivedBreakdown||{};
+  const events=Array.isArray(activity?.receivedEvents)?activity.receivedEvents:[];
 
   const banner=node("div","received-total-banner");
   banner.append(
@@ -2334,100 +2489,76 @@ function renderPersonalReactionsTab(container,activity){
   }
   container.append(grid);
 
-  const topItems=(activity?.items||[]).filter(i=>i.totalReactions>0).sort((a,b)=>b.totalReactions-a.totalReactions).slice(0,8);
-  if(topItems.length){
-    container.append(node("h4","personal-sub-title","תכנים שקיבלו סימונים תורניים"));
+  if(events.length){
+    container.append(node("h4","personal-sub-title","פירוט הסימונים שקיבלת"));
     const list=node("div","personal-items-list");
-    for(const item of topItems){
-      const card=node("article","personal-item-card");
+    for(const ev of events){
+      const card=node("article","personal-item-card received-event-card");
       const head=node("div","personal-item-head");
-      head.append(node("span","personal-react-pill",item.totalReactions+" סימונים תורניים"));
-      const refLbl=formatEntryRefShort(item);
+      const whoWrap=node("div","personal-item-tags");
+      const reactorBtn=button(stripEmojis(ev.reactorName||"לומד"),"author-link",()=>{
+        openLearnerCard(ev.reactorUid,ev.reactorName||"לומד",ev.reactorRank||"mevakesh");
+      });
+      whoWrap.append(
+        reactorBtn,
+        node("span","personal-react-pill",ev.reactionLabel)
+      );
+      head.append(whoWrap);
+
+      const refLbl=formatEntryRefShort(ev.item);
+      const itemLink=entryHref(ev.item,ev.item.id);
       if(refLbl){
-        const jump=link(refLbl+" ←",entryHref(item),"text-btn");
-        jump.onclick=()=>$("learnerCardDialog")?.close();
-        head.append(jump);
+        const srcJump=link(refLbl,itemLink,"source-jump-link");
+        srcJump.onclick=()=>{panelClosed=false;if(!isPage)$("learnerCardDialog")?.close();};
+        head.append(srcJump);
       }
-      card.append(head,node("p","personal-item-text",entrySnippet(item,150)));
+      card.append(head,node("p","personal-item-text",entrySnippet(ev.item,150)));
+      const foot=node("div","received-event-foot");
+      const directJump=link("פתיחת ההודעה המקורית ←",itemLink,"text-btn");
+      directJump.onclick=()=>{panelClosed=false;if(!isPage)$("learnerCardDialog")?.close();};
+      foot.append(directJump);
+      card.append(foot);
       list.append(card);
     }
     container.append(list);
   }else{
-    container.append(node("p","empty","כאשר לומדים יסמנו את השאלות, התשובות או החידושים שלך — הפירוט המלא יופיע כאן."));
+    container.append(node("p","empty","כאשר לומדים יסמנו את השאלות, התשובות או החידושים שלך — שם המסמן, סוג הסימון והקישור הישיר יופיעו כאן."));
   }
 }
 
-async function openLearnerCard(uid,fallbackName="לומד",fallbackRank="mevakesh",initialTab="messages"){
-  const dlg=$("learnerCardDialog");
-  const body=$("learnerCardBody");
-  if(!dlg||!body)return;
+function buildPersonalAreaContent(body,{uid,name,rankId,stats,activity,myNameReqs,isPage,initialTab,onRefresh}){
   const st=getAuth();
-  const isSelf=st.signedIn&&st.user?.uid===uid;
-  dlg.classList.toggle("personal-area-dialog",isSelf);
-  const titleEl=dlg.querySelector(".dialog-head h2");
-  if(titleEl)titleEl.textContent=isSelf?"האזור האישי שלי":"כרטיס לומד";
-
-  body.replaceChildren(node("p","empty","טוען נתוני לומד…"));
-  if(!dlg.open)dlg.showModal();
-
-  let prof=null;
-  let activity=null;
-  let myNameReqs=[];
-  if(typeof CloudService!=="undefined"&&uid){
-    const tasks=[CloudService.fetchUserProfile(uid)];
-    if(isSelf){
-      tasks.push(CloudService.fetchUserActivity(uid));
-      tasks.push(CloudService.fetchMyNameRequests());
-    }
-    const [pRes,aRes,nRes]=await Promise.all(tasks);
-    prof=pRes;
-    activity=aRes||null;
-    myNameReqs=Array.isArray(nRes)?nRes:[];
-  }
-  const name=stripEmojis(prof?.displayName||fallbackName||"לומד");
-  const rankId=prof?.rank||fallbackRank||"mevakesh";
-  const stats=prof?.stats||{messages:0,reactions:0,chidushim:0,articles:0};
-
-  body.replaceChildren();
-  const head=node("div","learner-head");
-  head.append(
-    node("h3","learner-name",name),
-    node("span","rank-badge rank-"+rankId,getRankLabel(rankId))
-  );
-  body.append(head);
-
-  if(!isSelf){
-    const grid=node("div","learner-stats-grid");
-    for(const [val,lbl] of [
-      [stats.messages||0,"הודעות (שאלות ותשובות)"],
-      [stats.reactions||0,"סימונים תורניים שנתן"],
-      [stats.chidushim||0,"חידושים שכתב"],
-      [stats.articles||0,"מאמרים שכתב"]
-    ]){
-      const box=node("div","learner-stat-box");
-      box.append(node("span","learner-stat-num",String(val)),node("span","learner-stat-label",lbl));
-      grid.append(box);
-    }
-    body.append(grid);
-    return;
-  }
-
-  // אזור אישי מלא למשתמש מחובר
   personalAreaState.uid=uid;
   personalAreaState.tab=["messages","reactions","tracker"].includes(initialTab)?initialTab:"messages";
-  personalAreaState.activity=activity||{items:[],receivedBreakdown:{},totalReceived:0};
-  personalAreaState.nameRequests=myNameReqs;
+  personalAreaState.activity=activity||{items:[],receivedBreakdown:{},receivedEvents:[],totalReceived:0};
+  personalAreaState.nameRequests=myNameReqs||[];
 
   const progTotals=countTrackerTotals(CloudService.getStudyProgress());
+  const tabsEl=node("div","tabs personal-tabs");
+  const tabBody=node("div","personal-tab-body"+(isPage?" personal-page-tab-body":""));
+  tabBody.id=isPage?"personalPageTabBody":"personalTabBody";
+
+  const switchTab=targetTab=>{
+    personalAreaState.tab=targetTab;
+    if(isPage){
+      const nextHash="#personal/"+targetTab;
+      if(location.hash!==nextHash)history.replaceState(null,"",nextHash);
+    }
+    renderPersonalTabs();
+  };
+
+  // כרטיסי מונים לחיצים — לחיצה על כל כרטיס מעבירה ללשונית המתאימה
   const grid=node("div","learner-stats-grid personal-stats-grid");
-  for(const [val,lbl,idKey] of [
-    [(activity?.items?.length??stats.messages)||0,"ההודעות שלי",""],
-    [activity?.totalReceived||0,"סימונים שקיבלתי",""],
-    [stats.chidushim||0,"חידושים שכתבתי",""],
-    [stats.articles||0,"מאמרים שכתבתי",""],
-    [progTotals.allDone,"הספק בלוח הסימון","personalTrackerTotalStat"]
-  ]){
-    const box=node("div","learner-stat-box");
+  const statDefs=[
+    [(activity?.items?.length??stats.messages)||0,"ההודעות שלי","","messages"],
+    [activity?.totalReceived||0,"סימונים שקיבלתי","","reactions"],
+    [stats.chidushim||0,"חידושים שכתבתי","","messages"],
+    [stats.articles||0,"מאמרים שכתבתי","","messages"],
+    [progTotals.allDone,"הספק בלוח הסימון",isPage?"personalPageTrackerTotalStat":"personalTrackerTotalStat","tracker"]
+  ];
+  for(const [val,lbl,idKey,targetTab] of statDefs){
+    const box=button("","learner-stat-box is-clickable",()=>switchTab(targetTab));
+    box.title="מעבר ללשונית המתאימה";
     const numEl=node("span","learner-stat-num",String(val));
     if(idKey)numEl.id=idKey;
     box.append(numEl,node("span","learner-stat-label",lbl));
@@ -2451,7 +2582,7 @@ async function openLearnerCard(uid,fallbackName="לומד",fallbackRank="mevakes
       try{
         await CloudService.updateOwnDisplayName(inp.value);
         showToast("שם התצוגה עודכן.");
-        openLearnerCard(uid,inp.value,rankId,personalAreaState.tab);
+        onRefresh(inp.value,personalAreaState.tab);
       }catch(err){
         showToast(err?.message||"העדכון לא הצליח.");
       }
@@ -2492,7 +2623,7 @@ async function openLearnerCard(uid,fallbackName="לומד",fallbackRank="mevakes
         try{
           await CloudService.requestDisplayNameChange(inp.value);
           showToast("הבקשה לשינוי שם נשלחה וממתינה לאישור מנהל בית המדרש.");
-          openLearnerCard(uid,name,rankId,personalAreaState.tab);
+          onRefresh(name,personalAreaState.tab);
         }catch(err){
           showToast(err?.message||"שליחת הבקשה לא הצליחה.");
         }
@@ -2503,11 +2634,7 @@ async function openLearnerCard(uid,fallbackName="לומד",fallbackRank="mevakes
     body.append(reqBox);
   }
 
-  const tabsEl=node("div","tabs personal-tabs");
-  const tabBody=node("div","personal-tab-body");
-  tabBody.id="personalTabBody";
-
-  const renderPersonalTabs=()=>{
+  function renderPersonalTabs(){
     tabsEl.replaceChildren();
     const tabDefs=[
       ["messages","ההודעות שלי ("+(personalAreaState.activity.items?.length||0)+")"],
@@ -2515,23 +2642,168 @@ async function openLearnerCard(uid,fallbackName="לומד",fallbackRank="mevakes
       ["tracker","לוח הסימון שלי"]
     ];
     for(const [tid,label] of tabDefs){
-      const b=button(label,"tab"+(personalAreaState.tab===tid?" active":""),()=>{
-        personalAreaState.tab=tid;
-        renderPersonalTabs();
-      });
+      const b=button(label,"tab"+(personalAreaState.tab===tid?" active":""),()=>switchTab(tid));
       tabsEl.append(b);
     }
     if(personalAreaState.tab==="messages"){
-      renderPersonalMessagesTab(tabBody,personalAreaState.activity);
+      renderPersonalMessagesTab(tabBody,personalAreaState.activity,isPage);
     }else if(personalAreaState.tab==="reactions"){
-      renderPersonalReactionsTab(tabBody,personalAreaState.activity);
+      renderPersonalReactionsTab(tabBody,personalAreaState.activity,isPage);
     }else{
       renderPersonalTrackerTab(tabBody);
     }
-  };
+  }
 
   body.append(tabsEl,tabBody);
   renderPersonalTabs();
+}
+
+function personalAreaPage(initialTab="messages"){
+  const wrap=node("div","wrap personal-page-wrap");
+  const st=getAuth();
+
+  const topBar=node("div","personal-page-topbar");
+  topBar.append(
+    crumb([["דף הבית","#home"],["האזור האישי שלי"]]),
+    link("חזרה לבית המדרש ←","#home","outline personal-back-btn")
+  );
+  wrap.append(topBar);
+
+  if(!st.authResolved&&st.ready){
+    wrap.append(node("p","empty","טוען את האזור האישי שלך…"));
+    return wrap;
+  }
+
+  if(!st.signedIn){
+    const card=node("section","home-invite-card personal-guest-card");
+    card.append(
+      node("h2","","האזור האישי שלי"),
+      node("p","","התחברו עם חשבון גוגל כדי לצפות בהודעות שלכם, בסימונים התורניים שקיבלתם ובלוח הסימון האישי."),
+      (() => {
+        const row=node("div","invite-actions");
+        row.append(
+          button("התחברות עם גוגל","primary",handleGoogleLogin),
+          link("חזרה לבית המדרש ←","#home","outline")
+        );
+        return row;
+      })()
+    );
+    wrap.append(card);
+    return wrap;
+  }
+
+  const uid=st.user.uid;
+  const fallbackName=stripEmojis(st.profile?.displayName||"לומד");
+  const fallbackRank=st.rankId||"mevakesh";
+
+  const surface=node("section","personal-page-card");
+  surface.append(node("p","empty","טוען את נתוני האזור האישי שלך…"));
+  wrap.append(surface);
+
+  Promise.all([
+    CloudService.fetchUserProfile(uid),
+    CloudService.fetchUserActivity(uid),
+    CloudService.fetchMyNameRequests()
+  ]).then(([prof,activity,myNameReqs])=>{
+    if(lastView!=="personal")return;
+    const name=stripEmojis(prof?.displayName||fallbackName);
+    const rankId=prof?.rank||fallbackRank;
+    const stats=prof?.stats||{messages:0,reactions:0,chidushim:0,articles:0};
+
+    surface.replaceChildren();
+    const header=node("div","personal-page-header");
+    const titleWrap=node("div","learner-head");
+    titleWrap.append(
+      node("h1","personal-page-title",name),
+      node("span","rank-badge rank-"+rankId,getRankLabel(rankId))
+    );
+    header.append(titleWrap);
+    surface.append(header);
+
+    buildPersonalAreaContent(surface,{
+      uid,name,rankId,stats,
+      activity:activity||{items:[],receivedBreakdown:{},receivedEvents:[],totalReceived:0},
+      myNameReqs:Array.isArray(myNameReqs)?myNameReqs:[],
+      isPage:true,
+      initialTab,
+      onRefresh:()=>render(true)
+    });
+  }).catch(()=>{
+    surface.replaceChildren(node("p","empty","לא ניתן לטעון כרגע את הנתונים מהענן. נסו לרענן את הדף."));
+  });
+
+  return wrap;
+}
+
+async function openLearnerCard(uid,fallbackName="לומד",fallbackRank="mevakesh",initialTab="messages"){
+  const dlg=$("learnerCardDialog");
+  const body=$("learnerCardBody");
+  if(!dlg||!body)return;
+  const st=getAuth();
+  const isSelf=st.signedIn&&st.user?.uid===uid;
+  dlg.classList.toggle("personal-area-dialog",isSelf);
+  const titleEl=dlg.querySelector(".dialog-head h2");
+  if(titleEl)titleEl.textContent=isSelf?"האזור האישי שלי":"כרטיס לומד";
+
+  body.replaceChildren(node("p","empty","טוען נתוני לומד…"));
+  if(!dlg.open)dlg.showModal();
+
+  let prof=null;
+  let activity=null;
+  let myNameReqs=[];
+  if(typeof CloudService!=="undefined"&&uid){
+    const tasks=[CloudService.fetchUserProfile(uid)];
+    if(isSelf){
+      tasks.push(CloudService.fetchUserActivity(uid));
+      tasks.push(CloudService.fetchMyNameRequests());
+    }
+    const [pRes,aRes,nRes]=await Promise.all(tasks);
+    prof=pRes;
+    activity=aRes||null;
+    myNameReqs=Array.isArray(nRes)?nRes:[];
+  }
+  const name=stripEmojis(prof?.displayName||fallbackName||"לומד");
+  const rankId=prof?.rank||fallbackRank||"mevakesh";
+  const stats=prof?.stats||{messages:0,reactions:0,chidushim:0,articles:0};
+
+  body.replaceChildren();
+  const head=node("div","learner-head");
+  head.append(
+    node("h3","learner-name",name),
+    node("span","rank-badge rank-"+rankId,getRankLabel(rankId))
+  );
+  if(isSelf){
+    const fullLink=link("פתיחה בעמוד מלא ←","#personal","text-btn learner-open-full");
+    fullLink.target="_blank";
+    fullLink.rel="noopener noreferrer";
+    head.append(fullLink);
+  }
+  body.append(head);
+
+  if(!isSelf){
+    const grid=node("div","learner-stats-grid");
+    for(const [val,lbl] of [
+      [stats.messages||0,"הודעות (שאלות ותשובות)"],
+      [stats.reactions||0,"סימונים תורניים שנתן"],
+      [stats.chidushim||0,"חידושים שכתב"],
+      [stats.articles||0,"מאמרים שכתב"]
+    ]){
+      const box=node("div","learner-stat-box");
+      box.append(node("span","learner-stat-num",String(val)),node("span","learner-stat-label",lbl));
+      grid.append(box);
+    }
+    body.append(grid);
+    return;
+  }
+
+  buildPersonalAreaContent(body,{
+    uid,name,rankId,stats,
+    activity:activity||{items:[],receivedBreakdown:{},receivedEvents:[],totalReceived:0},
+    myNameReqs,
+    isPage:false,
+    initialTab,
+    onRefresh:(newName,tab)=>openLearnerCard(uid,newName,rankId,tab)
+  });
 }
 
 function openAdminDialog(initialTab="pending"){
@@ -2855,11 +3127,31 @@ function renderInlineModerationControls(container,itemType,docId){
   container.append(bar);
 }
 
+function applyPendingFocusHighlight(panel){
+  if(!pendingFocusItemId||!cloudLoaded||!panel)return;
+  const target=panel.querySelector(`[data-entry-id="${CSS.escape(pendingFocusItemId)}"], [data-reply-id="${CSS.escape(pendingFocusItemId)}"]`);
+  if(!target)return;
+  pendingFocusItemId="";
+  target.classList.add("focus-highlight-pulse");
+  setTimeout(()=>{
+    try{target.scrollIntoView({behavior:"smooth",block:"center"});}catch{}
+  },50);
+  setTimeout(()=>target.classList.remove("focus-highlight-pulse"),3200);
+}
+
 function renderDiscussionsTab(panel){
   const st=getAuth();
   const allQ=cloudEntries.filter(e=>e.kind==="q");
   const regularList=allQ.filter(e=>!isOpenTzarich(e));
   const tzarichList=allQ.filter(e=>isOpenTzarich(e));
+
+  if(pendingFocusItemId&&cloudLoaded){
+    const matchIn=list=>list.find(e=>e.id===pendingFocusItemId||(e.replies||[]).some(r=>r.id===pendingFocusItemId));
+    const hitTz=matchIn(tzarichList);
+    const hitReg=matchIn(regularList);
+    if(hitTz){qFilter="tzarich";revealedQuestions.add(hitTz.id);}
+    else if(hitReg){qFilter="regular";revealedQuestions.add(hitReg.id);}
+  }
 
   const topBar=node("div","clean-learner-bar");
   const filterBar=node("div","sub-filter-bar");
@@ -2914,6 +3206,7 @@ function renderDiscussionsTab(panel){
   for(const e of shown){
     const isPending=e.status==="pending";
     const card=node("article","entry"+(isPending?" is-pending":""));
+    card.dataset.entryId=e.id;
     if(isPending||e.wasTzarichResolved||isOpenTzarich(e)){
       const eh=node("div","entry-head");
       if(isPending)eh.append(node("span","status-tag pending-tag","ממתין לאישור"));
@@ -2953,6 +3246,7 @@ function renderDiscussionsTab(panel){
       for(const r of replies){
         const rPending=r.status==="pending";
         const reply=node("div","reply"+(rPending?" is-pending":""));
+        reply.dataset.replyId=r.id;
         if(rPending||r.settledQuestion){
           const rh=node("div","entry-head");
           if(rPending)rh.append(node("span","status-tag pending-tag","ממתין לאישור"));
@@ -3012,6 +3306,7 @@ function renderDiscussionsTab(panel){
     card.append(actions);
     panel.append(card);
   }
+  applyPendingFocusHighlight(panel);
 }
 
 function renderChidushimTab(panel){
@@ -3019,6 +3314,11 @@ function renderChidushimTab(panel){
   const allH=cloudEntries.filter(e=>e.kind==="h");
   const chidushList=allH.filter(e=>(e.subKind||"chidush")==="chidush");
   const articleList=allH.filter(e=>e.subKind==="article");
+
+  if(pendingFocusItemId&&cloudLoaded){
+    const hit=allH.find(e=>e.id===pendingFocusItemId||(e.replies||[]).some(r=>r.id===pendingFocusItemId));
+    if(hit){hFilter="all";}
+  }
 
   const filterBar=node("div","sub-filter-bar");
   for(const [id,label,cnt] of [["all","הכול",allH.length],["chidush","חידוש",chidushList.length],["article","מאמר",articleList.length]]){
@@ -3054,6 +3354,7 @@ function renderChidushimTab(panel){
     const isArticle=e.subKind==="article";
     const isPending=e.status==="pending";
     const card=node("article","entry"+(isPending?" is-pending":""));
+    card.dataset.entryId=e.id;
     const eh=node("div","entry-head");
     eh.append(node("span","status-tag "+(isArticle?"kind-article":"kind-chidush"),isArticle?"מאמר":"חידוש"));
     if(isPending)eh.append(node("span","status-tag pending-tag","ממתין לאישור"));
@@ -3081,6 +3382,7 @@ function renderChidushimTab(panel){
     for(const r of e.replies||[]){
       const rPending=r.status==="pending";
       const reply=node("div","reply"+(rPending?" is-pending":""));
+      reply.dataset.replyId=r.id;
       if(rPending){
         const rh=node("div","entry-head");
         rh.append(node("span","status-tag pending-tag","ממתין לאישור"));
@@ -3116,6 +3418,7 @@ function renderChidushimTab(panel){
     card.append(actions);
     panel.append(card);
   }
+  applyPendingFocusHighlight(panel);
 }
 
 function updateReopenToolButton(){
@@ -3384,6 +3687,7 @@ function render(keepScroll=false){
   if(info.view==="read"){
     if(!same)focusMode=false;
     if(info.hasExplicitVerse&&info.verse>0)panelClosed=false;
+    if(info.focusId)pendingFocusItemId=info.focusId;
     if(!same||keepScroll){$("app").replaceChildren(reader(info));}
     if(info.commentary)panelTab="c";
     else if(info.innovations)panelTab="h";
@@ -3397,7 +3701,15 @@ function render(keepScroll=false){
     try{localStorage.setItem("bm-recent",JSON.stringify({id:info.part.id,chapter:info.chapter}));}catch{}
   }else{
     active=null;focusMode=false;
-    const content=info.view==="welcome"?welcomePage():info.view==="tanakh"?collection():["gemara","yerushalmi","mishnah","later"].includes(info.view)?otherCollection(info.view):home();
+    const content=info.view==="welcome"
+      ? welcomePage()
+      : info.view==="personal"
+        ? personalAreaPage(info.personalTab)
+        : info.view==="tanakh"
+          ? collection()
+          : ["gemara","yerushalmi","mishnah","later"].includes(info.view)
+            ? otherCollection(info.view)
+            : home();
     $("app").replaceChildren(content);
   }
   lastView=viewKey;
@@ -3437,6 +3749,7 @@ $("searchClear")?.addEventListener("click",()=>{
 });
 document.addEventListener("click",ev=>{
   if(!ev.target.closest("#searchBox"))closeSearchResults();
+  if(!ev.target.closest(".notif-wrap"))closeNotifDropdown();
   if(!ev.target.closest("#quotePopover")&&!ev.target.closest(".commentary-body"))hideQuotePopover();
 });
 document.addEventListener("mouseup",ev=>{
@@ -3570,6 +3883,7 @@ $("acceptRulesBtn")?.addEventListener("click",()=>{
 document.addEventListener("keydown",ev=>{
   if(ev.key==="Escape"){
     hideQuotePopover();
+    closeNotifDropdown();
     const box=$("searchResults");
     if(box&&!box.hidden){closeSearchResults();return;}
     if(focusMode&&!document.querySelector("dialog[open]")){exitFocusMode();}
@@ -3584,19 +3898,30 @@ if(typeof CloudService!=="undefined"){
     if(active?.view==="read"){
       updateReaderProgressButtons();
       if(panelTab==="q"||panelTab==="h")updatePanel();
-    }else if(lastView==="welcome"||lastView==="home"){
+    }else if(lastView==="welcome"||lastView==="home"||lastView==="personal"){
       render(true);
     }
   });
   CloudService.onProgressChange(prog=>{
     if(lastView==="home")refreshHomeAnchors();
     if(active?.view==="read")updateReaderProgressButtons();
+    const totalStr=String(countTrackerTotals(prog).allDone);
     const statEl=$("personalTrackerTotalStat");
-    if(statEl)statEl.textContent=String(countTrackerTotals(prog).allDone);
+    if(statEl)statEl.textContent=totalStr;
+    const pageStatEl=$("personalPageTrackerTotalStat");
+    if(pageStatEl)pageStatEl.textContent=totalStr;
     if($("learnerCardDialog")?.open&&personalAreaState.tab==="tracker"){
       const tb=$("personalTabBody");
       if(tb)renderPersonalTrackerTab(tb);
     }
+    if(lastView==="personal"&&personalAreaState.tab==="tracker"){
+      const ptb=$("personalPageTabBody");
+      if(ptb)renderPersonalTrackerTab(ptb);
+    }
+  });
+  CloudService.onNotificationsChange(data=>{
+    notificationsData=data;
+    renderAuthBar();
   });
   CloudService.onPendingChange(data=>{
     pendingModData=data;
