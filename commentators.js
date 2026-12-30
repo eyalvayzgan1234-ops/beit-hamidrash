@@ -93,7 +93,7 @@ const COMMENTATOR_DATA = (() => {
     "חכמת שלמה", "מהרל", "מהרשל", "באר שבע", "פני משה", "קרבן העדה",
     "מראה הפנים", "שיירי קרבן", "מלאכת שלמה", "חוות יאיר", "דברי חמודות",
     "מעדני יום טוב", "קרבן נתנאל", "פלפולא חריפתא", "שלטי הגיבורים",
-    "פתח עינים", "רשימות שיעורים", "שטיינזלץ", "ביאור שטיינזלץ",
+    "פתח עינים", "רשימות שיעורים",
     "רשר הירש", "הירש", "כלי פז", "שפתי חכמים", "מזרחי", "גור אריה",
     "צפנת פענח", "משך חכמה", "תורה תמימה", "אלשיך", "עץ יוסף", "ענף יוסף",
     "עיון יעקב", "בן יהוידע", "בן איש חי", "חידא", "לחם שמים",
@@ -172,6 +172,14 @@ const COMMENTATOR_DATA = (() => {
     return "other";
   }
 
+  const EXCLUDED_COMMENTATOR_RE = /שטיינזלץ|שוטנשטיין|steinsaltz|schottenstein|william davidson|artscroll/i;
+
+  function isExcluded(title, english = "") {
+    const n = normTitle(title);
+    const raw = String(title || "") + " " + String(english || "");
+    return EXCLUDED_COMMENTATOR_RE.test(n) || EXCLUDED_COMMENTATOR_RE.test(raw);
+  }
+
   function getCoreList(corpusType) {
     return compiledCore[corpusType] || [];
   }
@@ -184,6 +192,7 @@ const COMMENTATOR_DATA = (() => {
     getCoreList,
     matchCore,
     getEra,
+    isExcluded,
     normTitle
   };
 })();

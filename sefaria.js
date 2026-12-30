@@ -475,6 +475,14 @@ const SefariaService = (() => {
     return "page";
   }
 
+  const FALLBACK_EXCLUDED_RE = /שטיינזלץ|שוטנשטיין|steinsaltz|schottenstein|william davidson|artscroll/i;
+  function isExcludedCommentary(title, english = "") {
+    if (typeof COMMENTATOR_DATA !== "undefined" && typeof COMMENTATOR_DATA.isExcluded === "function") {
+      return COMMENTATOR_DATA.isExcluded(title, english);
+    }
+    return FALLBACK_EXCLUDED_RE.test(String(title || "") + " " + String(english || ""));
+  }
+
   /* ---------- Fetch Links for a Unit / Daf from Sefaria ---------- */
   async function fetchCommentaryGroups(info) {
     const isBavli = info.part.kind === "bavli";
@@ -500,10 +508,11 @@ const SefariaService = (() => {
         const isComm = item.category === "Commentary" || item.type === "commentary";
         if (!isComm) continue;
         const heTitle = item.collectiveTitle?.he || item.sourceHeRef || "";
-        if (!heTitle) continue;
+        const enTitle = item.index_title || item.collectiveTitle?.en || "";
+        if (!heTitle || isExcludedCommentary(heTitle, enTitle)) continue;
         rawLinks.push({
           title: heTitle,
-          english: item.index_title || item.collectiveTitle?.en || "",
+          english: enTitle,
           ref: item.ref || "",
           anchorRef: item.anchorRef || ""
         });
@@ -515,6 +524,7 @@ const SefariaService = (() => {
     const pageMap = new Map();
 
     for (const item of rawLinks) {
+      if (isExcludedCommentary(item.title, item.english)) continue;
       const kind = classifyAnchor(item.anchorRef, info);
       if (kind === "other_line") continue;
       const targetMap = kind === "direct" ? directMap : pageMap;
@@ -665,10 +675,11 @@ const SefariaService = (() => {
           for (const item of (Array.isArray(allLinks) ? allLinks : [])) {
             if (item.category !== "Commentary" && item.type !== "commentary") continue;
             const heTitle = item.collectiveTitle?.he || item.sourceHeRef || "";
-            if (!heTitle) continue;
+            const enTitle = item.index_title || item.collectiveTitle?.en || "";
+            if (!heTitle || isExcludedCommentary(heTitle, enTitle)) continue;
             rawLinks.push({
               title: heTitle,
-              english: item.index_title || item.collectiveTitle?.en || "",
+              english: enTitle,
               ref: item.ref || "",
               anchorRef: item.anchorRef || ""
             });
