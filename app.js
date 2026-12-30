@@ -2087,20 +2087,13 @@ function renderAuthBar(){
   // פעמון התראות בזמן אמת ליד שם המשתמש
   box.append(buildNotifBellWidget());
 
-  // כפתור ברור "האזור האישי שלי" שפותח עמוד מלא בכרטיסייה נפרדת (_blank, noopener)
-  const personalLink=link("האזור האישי שלי","#personal","auth-personal-btn");
-  personalLink.target="_blank";
-  personalLink.rel="noopener noreferrer";
-  personalLink.title="פתיחת עמוד האזור האישי שלי בכרטיסייה נפרדת";
-  box.append(personalLink);
-
-  // תגית שם המשתמש (פותחת את החלונית הקיימת ללא שינוי מהותי)
+  // תגית שם המשתמש (פותחת את החלונית הקיימת עם קישור קטן "לאזור האישי")
   const chip=button("","auth-user-chip",()=>openLearnerCard(st.user.uid,st.profile?.displayName,st.rankId));
   chip.append(
     node("span","",stripEmojis(st.profile?.displayName||"לומד")),
     node("span","rank-badge rank-"+(st.rankId||"mevakesh"),getRankLabel(st.rankId))
   );
-  chip.title="פתיחת חלונית כרטיס הלומד שלי";
+  chip.title="פתיחת כרטיס הלומד והאזור האישי";
   box.append(chip);
 
   // Moderation / Admin button ONLY for משיב and מנהל בית המדרש
@@ -2773,9 +2766,10 @@ async function openLearnerCard(uid,fallbackName="לומד",fallbackRank="mevakes
     node("span","rank-badge rank-"+rankId,getRankLabel(rankId))
   );
   if(isSelf){
-    const fullLink=link("פתיחה בעמוד מלא ←","#personal","text-btn learner-open-full");
+    const fullLink=link("לאזור האישי ←","#personal","learner-open-full");
     fullLink.target="_blank";
     fullLink.rel="noopener noreferrer";
+    fullLink.onclick=()=>$("learnerCardDialog")?.close();
     head.append(fullLink);
   }
   body.append(head);
