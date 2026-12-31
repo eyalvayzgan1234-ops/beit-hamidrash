@@ -617,12 +617,27 @@ const CloudService = (() => {
     }
   }
 
-  async function sendNotification(recipientUid, { type, title, body, targetHash, targetId }) {
+  function buildNotifContextBody(docData, parentEntry = null, includeReplySnippet = false) {
+    const src = cleanName(docData?.refLabel || parentEntry?.refLabel || "", "");
+    const topicRaw = parentEntry?.title || docData?.title || parentEntry?.text || docData?.text || "";
+    const topic = shortNotifText(topicRaw, 65);
+    const parts = [];
+    if (src) parts.push(src);
+    if (topic) parts.push("״" + topic + "״");
+    const prefix = parts.join(" · ");
+    if (includeReplySnippet) {
+      const snip = shortNotifText(docData?.text || "", 80);
+      if (snip && snip !== topic) return (prefix ? prefix + " — " : "") + snip;
+    }
+    return prefix || shortNotifText(docData?.text || "", 95);
+  }
+
+  async function sendNotification(recipientUid, { type, title, body, targetHash, targetId, unitKey = "", entryId = "", refLabel = "" }) {
     const st = getAuthState();
     if (!isReady() || !st.signedIn || !recipientUid) return;
     if (recipientUid === st.user.uid) return; // ללא התראה עצמית
     const safeTitle = String(typeof stripEmojis === "function" ? stripEmojis(title) : title || "").trim().slice(0, 150);
-    const safeBody = String(typeof stripEmojis === "function" ? stripEmojis(body) : body || "").trim().slice(0, 220);
+    const safeBody = String(typeof stripEmojis === "function" ? stripEmojis(body) : body || "").trim().slice(0, 260);
     if (!safeTitle) return;
     try {
       await db.collection("notifications").add({
@@ -632,6 +647,9 @@ const CloudService = (() => {
         body: safeBody,
         targetHash: targetHash || "#home",
         targetId: targetId || "",
+        unitKey: unitKey || "",
+        entryId: entryId || "",
+        refLabel: refLabel || "",
         actorUid: st.user.uid,
         actorName: getPublicName(st.profile),
         isRead: false,
@@ -677,6 +695,51 @@ const CloudService = (() => {
     try {
       await db.collection("notifications").doc(notifId).update({ isRead: true });
     } catch {}
+  }
+
+  async function markNotificationsReadForContext({ unitKey = "", entryIds = [], replyIds = [], tab = "" } = {}) {
+    const st = getAuthState();
+    if (!isReady() || !st.signedIn) return 0;
+    const entrySet = new Set((entryIds || []).filter(Boolean));
+    const replySet = new Set((replyIds || []).filter(Boolean));
+    if (!unitKey && !entrySet.size && !replySet.size) return 0;
+
+    const unitParts = String(unitKey || "").split(":");
+    const expectedHashPrefix = unitParts.length === 3
+      ? ("#read/" + encodeURIComponent(unitParts[0]) + "/" + unitParts[1] + "/" + unitParts[2])
+      : "";
+    const tabSlug = tab === "h" ? "/innovations" : tab === "q" ? "/discussion" : "";
+
+    const matched = [];
+    for (const n of notificationsList) {
+      if (n.isRead) continue;
+      if (!["reply", "reaction", "moderation"].includes(n.type || "")) continue;
+      const hitTarget = Boolean(
+        (n.entryId && entrySet.has(n.entryId))
+        || (n.targetId && (entrySet.has(n.targetId) || replySet.has(n.targetId)))
+      );
+      const hitUnitAndTab = Boolean(
+        expectedHashPrefix
+        && typeof n.targetHash === "string"
+        && n.targetHash.startsWith(expectedHashPrefix)
+        && (!tabSlug || n.targetHash.includes(tabSlug))
+        && (!n.entryId || entrySet.size === 0 || entrySet.has(n.entryId))
+      );
+      if (hitTarget || hitUnitAndTab) {
+        n.isRead = true;
+        matched.push(n);
+      }
+    }
+    if (!matched.length) return 0;
+    notifyNotifs();
+    try {
+      const batch = db.batch();
+      for (const n of matched) {
+        batch.update(db.collection("notifications").doc(n.id), { isRead: true });
+      }
+      await batch.commit();
+    } catch {}
+    return matched.length;
   }
 
   async function markAllNotificationsRead() {
@@ -1007,6 +1070,7 @@ const CloudService = (() => {
       chapter: coords.chapter,
       verse: coords.verse,
       refLabel: parentEntry.refLabel || payload.refLabel || "",
+      parentTitle: cleanName(parentEntry.title || "", "").slice(0, 120),
       parentKind: parentEntry.kind || "q",
       parentAuthorUid: parentEntry.authorUid || "",
       status,
@@ -1035,7 +1099,7 @@ const CloudService = (() => {
     if (status === "approved") {
       const notified = new Set([st.user.uid]);
       const targetHash = buildTargetHashForDoc(docData, ref.id);
-      const notifBody = (docData.refLabel ? docData.refLabel + " · " : "") + shortNotifText(docData.text);
+      const notifBody = buildNotifContextBody(docData, parentEntry, true);
 
       // 1. התראה למחבר התשובה או התגובה שעליה הגיבו
       if (replyToAuthorUid && !notified.has(replyToAuthorUid)) {
@@ -1045,7 +1109,10 @@ const CloudService = (() => {
           title: docData.authorName + " הגיב לתגובה שלך",
           body: notifBody,
           targetHash,
-          targetId: ref.id
+          targetId: ref.id,
+          unitKey: docData.unitKey,
+          entryId: parentEntry.id,
+          refLabel: docData.refLabel
         });
       }
       // 2. התראה גם לבעל השאלה / החידוש המקורי (ללא כפילות)
@@ -1059,7 +1126,10 @@ const CloudService = (() => {
           title: docData.authorName + " " + actionVerb,
           body: notifBody,
           targetHash,
-          targetId: ref.id
+          targetId: ref.id,
+          unitKey: docData.unitKey,
+          entryId: parentEntry.id,
+          refLabel: docData.refLabel
         });
       }
     } else if (status === "pending") {
@@ -1166,12 +1236,17 @@ const CloudService = (() => {
     if (turnedOn && targetDocSnapshot?.authorUid && targetDocSnapshot.authorUid !== uid) {
       const actorName = getPublicName(st.profile);
       const rLabel = REACTION_DISPLAY_NAMES[reactionKey] || "סימון תורני";
+      const parentForCtx = extraSettleContext?.parentEntry || (targetDocSnapshot.parentTitle ? { title: targetDocSnapshot.parentTitle } : null);
+      const reactBody = buildNotifContextBody(targetDocSnapshot, parentForCtx, collectionName === "replies");
       sendNotification(targetDocSnapshot.authorUid, {
         type: "reaction",
         title: actorName + " סימן ״" + rLabel + "״ על ההודעה שלך",
-        body: (targetDocSnapshot.refLabel ? targetDocSnapshot.refLabel + " · " : "") + shortNotifText(targetDocSnapshot.text),
+        body: reactBody,
         targetHash: buildTargetHashForDoc(targetDocSnapshot, docId),
-        targetId: docId
+        targetId: docId,
+        unitKey: targetDocSnapshot.unitKey || "",
+        entryId: targetDocSnapshot.entryId || docId,
+        refLabel: targetDocSnapshot.refLabel || ""
       });
     }
 
@@ -1230,15 +1305,18 @@ const CloudService = (() => {
       sendNotification(docData.authorUid, {
         type: "moderation",
         title: isApproved ? "ההודעה שלך אושרה ופורסמה בבית המדרש" : "ההודעה שלך לא אושרה לפרסום",
-        body: (docData.refLabel ? docData.refLabel + " · " : "") + shortNotifText(docData.text),
+        body: buildNotifContextBody(docData, docData.parentTitle ? { title: docData.parentTitle } : null, itemType === "reply"),
         targetHash: isApproved ? buildTargetHashForDoc(docData, docId) : "#personal/messages",
-        targetId: docId
+        targetId: docId,
+        unitKey: docData.unitKey || "",
+        entryId: docData.entryId || docId,
+        refLabel: docData.refLabel || ""
       });
     }
     if (itemType === "reply" && newStatus === "approved" && docData) {
       const notified = new Set([docData.authorUid, st.user.uid].filter(Boolean));
       const targetHash = buildTargetHashForDoc(docData, docId);
-      const notifBody = (docData.refLabel ? docData.refLabel + " · " : "") + shortNotifText(docData.text);
+      const notifBody = buildNotifContextBody(docData, docData.parentTitle ? { title: docData.parentTitle } : null, true);
       const actor = cleanName(docData.authorName || "לומד");
 
       if (docData.replyToAuthorUid && !notified.has(docData.replyToAuthorUid)) {
@@ -1248,7 +1326,10 @@ const CloudService = (() => {
           title: actor + " הגיב לתגובה שלך",
           body: notifBody,
           targetHash,
-          targetId: docId
+          targetId: docId,
+          unitKey: docData.unitKey || "",
+          entryId: docData.entryId || docId,
+          refLabel: docData.refLabel || ""
         });
       }
       if (docData.parentAuthorUid && !notified.has(docData.parentAuthorUid)) {
@@ -1261,7 +1342,10 @@ const CloudService = (() => {
           title: actor + " " + verb,
           body: notifBody,
           targetHash,
-          targetId: docId
+          targetId: docId,
+          unitKey: docData.unitKey || "",
+          entryId: docData.entryId || docId,
+          refLabel: docData.refLabel || ""
         });
       }
     }
@@ -1598,68 +1682,135 @@ const CloudService = (() => {
     return () => { privateNotesListeners = privateNotesListeners.filter(f => f !== fn); };
   }
 
+  function getPrivateNotesForSource(sourceKey) {
+    const safeId = safePrivateNoteDocId(sourceKey);
+    if (!safeId) return [];
+    const list = [];
+    for (const note of privateNotesMap.values()) {
+      const noteKey = safePrivateNoteDocId(note.sourceKey || note.id);
+      if (noteKey === safeId) {
+        list.push(note);
+      }
+    }
+    // הערות ישנות (עם מזהה שווה למפתח המקור) תמיד מופיעות ראשונות, והשאר לפי סדר יצירה
+    list.sort((a, b) => {
+      const aLegacy = a.id === safeId ? 0 : 1;
+      const bLegacy = b.id === safeId ? 0 : 1;
+      if (aLegacy !== bLegacy) return aLegacy - bLegacy;
+      return tsMillis(a.createdAt || a.updatedAt) - tsMillis(b.createdAt || b.updatedAt);
+    });
+    return list;
+  }
+
+  function getAllPrivateNotes() {
+    const list = [...privateNotesMap.values()];
+    list.sort((a, b) => tsMillis(b.updatedAt || b.createdAt) - tsMillis(a.updatedAt || a.createdAt));
+    return list;
+  }
+
   function getPrivateNote(sourceKey) {
-    const id = safePrivateNoteDocId(sourceKey);
-    return id ? (privateNotesMap.get(id) || null) : null;
+    const list = getPrivateNotesForSource(sourceKey);
+    return list.length ? list[0] : null;
   }
 
   function hasPrivateNote(sourceKey) {
-    const id = safePrivateNoteDocId(sourceKey);
-    return Boolean(id && privateNotesMap.has(id));
+    return getPrivateNotesForSource(sourceKey).length > 0;
   }
 
-  async function savePrivateNote(sourceKey, rawText, meta = {}) {
+  async function createPrivateNote(sourceKey, { title = "", text = "" }, meta = {}) {
     const st = getAuthState();
     if (!isReady() || !st.signedIn) throw new Error("יש להתחבר עם גוגל כדי לשמור הערה אישית.");
-    const docId = safePrivateNoteDocId(sourceKey);
-    if (!docId) throw new Error("מזהה מקור לא תקין.");
-    const cleanText = String(typeof stripEmojis === "function" ? stripEmojis(rawText) : rawText || "").trim().slice(0, 5000);
-    const ref = db.collection("users").doc(st.user.uid).collection("private_notes").doc(docId);
-    if (!cleanText) {
-      await ref.delete().catch(() => {});
-      privateNotesMap.delete(docId);
-      notifyPrivateNotes();
-      return { deleted: true };
-    }
-    const prev = privateNotesMap.get(docId);
+    const safeId = safePrivateNoteDocId(sourceKey);
+    if (!safeId) throw new Error("מזהה מקור לא תקין.");
+    const cleanTitle = String(typeof stripEmojis === "function" ? stripEmojis(title) : title || "").trim().slice(0, 120);
+    const cleanText = String(typeof stripEmojis === "function" ? stripEmojis(text) : text || "").trim().slice(0, 5000);
+    if (!cleanText) throw new Error("נא לכתוב תוכן להערה האישית.");
+
     const nowTs = firebase.firestore.FieldValue.serverTimestamp();
     const payload = {
       sourceKey,
+      title: cleanTitle,
       text: cleanText,
       refLabel: cleanName(meta.refLabel || "", ""),
       partId: meta.partId || "",
       chapter: Number(meta.chapter) || 1,
       verse: Number(meta.verse) || 1,
+      createdAt: nowTs,
       updatedAt: nowTs
     };
-    if (prev && prev.text) {
-      payload.editedAt = nowTs;
-      if (!prev.createdAt) payload.createdAt = prev.updatedAt || nowTs;
-    } else {
-      payload.createdAt = nowTs;
-    }
-    await ref.set(payload, { merge: true });
+    const colRef = db.collection("users").doc(st.user.uid).collection("private_notes");
+    const docRef = await colRef.add(payload);
     const localNow = Date.now();
-    privateNotesMap.set(docId, {
-      id: docId,
-      ...(prev || {}),
+    privateNotesMap.set(docRef.id, {
+      id: docRef.id,
       ...payload,
-      createdAt: prev?.createdAt || localNow,
-      editedAt: prev?.text ? localNow : null,
+      createdAt: localNow,
       updatedAt: localNow
     });
     notifyPrivateNotes();
-    return { saved: true };
+    return { id: docRef.id, saved: true };
+  }
+
+  async function updatePrivateNote(noteId, { title = "", text = "" }) {
+    const st = getAuthState();
+    if (!isReady() || !st.signedIn) throw new Error("יש להתחבר עם גוגל כדי לערוך הערה אישית.");
+    if (!noteId) throw new Error("מזהה הערה לא תקין.");
+    const cleanTitle = String(typeof stripEmojis === "function" ? stripEmojis(title) : title || "").trim().slice(0, 120);
+    const cleanText = String(typeof stripEmojis === "function" ? stripEmojis(text) : text || "").trim().slice(0, 5000);
+    if (!cleanText) throw new Error("נא לכתוב תוכן להערה האישית.");
+
+    const prev = privateNotesMap.get(noteId);
+    const nowTs = firebase.firestore.FieldValue.serverTimestamp();
+    const patch = {
+      title: cleanTitle,
+      text: cleanText,
+      editedAt: nowTs,
+      updatedAt: nowTs
+    };
+    if (prev && !prev.createdAt) {
+      patch.createdAt = prev.updatedAt || nowTs;
+    }
+    await db.collection("users").doc(st.user.uid).collection("private_notes").doc(noteId).set(patch, { merge: true });
+    const localNow = Date.now();
+    if (prev) {
+      privateNotesMap.set(noteId, {
+        ...prev,
+        title: cleanTitle,
+        text: cleanText,
+        createdAt: prev.createdAt || prev.updatedAt || localNow,
+        editedAt: localNow,
+        updatedAt: localNow
+      });
+      notifyPrivateNotes();
+    }
+    return { id: noteId, saved: true };
+  }
+
+  async function deletePrivateNoteById(noteId) {
+    const st = getAuthState();
+    if (!isReady() || !st.signedIn) throw new Error("יש להתחבר עם גוגל.");
+    if (!noteId) return;
+    await db.collection("users").doc(st.user.uid).collection("private_notes").doc(noteId).delete();
+    privateNotesMap.delete(noteId);
+    notifyPrivateNotes();
+  }
+
+  async function savePrivateNote(sourceKey, rawText, meta = {}) {
+    const existing = getPrivateNote(sourceKey);
+    const cleanText = String(typeof stripEmojis === "function" ? stripEmojis(rawText) : rawText || "").trim();
+    if (!cleanText) {
+      if (existing) await deletePrivateNoteById(existing.id);
+      return { deleted: true };
+    }
+    if (existing) {
+      return await updatePrivateNote(existing.id, { title: existing.title || "", text: cleanText });
+    }
+    return await createPrivateNote(sourceKey, { title: "", text: cleanText }, meta);
   }
 
   async function deletePrivateNote(sourceKey) {
-    const st = getAuthState();
-    if (!isReady() || !st.signedIn) throw new Error("יש להתחבר עם גוגל.");
-    const docId = safePrivateNoteDocId(sourceKey);
-    if (!docId) return;
-    await db.collection("users").doc(st.user.uid).collection("private_notes").doc(docId).delete();
-    privateNotesMap.delete(docId);
-    notifyPrivateNotes();
+    const existing = getPrivateNote(sourceKey);
+    if (existing) await deletePrivateNoteById(existing.id);
   }
 
   /* ---------- Personal Study Progress Tracker (study_progress/{uid}) ---------- */
@@ -1867,13 +2018,19 @@ const CloudService = (() => {
     onPendingChange,
     onProgressChange,
     onPrivateNotesChange,
+    getPrivateNotesForSource,
+    getAllPrivateNotes,
     getPrivateNote,
     hasPrivateNote,
+    createPrivateNote,
+    updatePrivateNote,
+    deletePrivateNoteById,
     savePrivateNote,
     deletePrivateNote,
     onNotificationsChange,
     getNotifications,
     markNotificationRead,
+    markNotificationsReadForContext,
     markAllNotificationsRead,
     onChatsChange,
     getChatsSnapshot,

@@ -422,6 +422,15 @@ function formatEntryRefShort(entry){
   return part.name+" · "+chLbl+" · "+uLbl+" "+heb(v);
 }
 
+function entrySourceHref(entry){
+  const unitParts=String(entry?.unitKey||entry?.sourceKey||"").split(":");
+  const partId=entry?.partId||unitParts[0];
+  const ch=Number(entry?.chapter)||Number(unitParts[1])||1;
+  const v=Number(entry?.verse)||Number(unitParts[2])||1;
+  if(!partId||!lookup.has(partId))return "#home";
+  return readUrl(partId,ch,v)+"/commentary";
+}
+
 function entryHref(entry,focusId=""){
   const unitParts=String(entry?.unitKey||"").split(":");
   const partId=entry?.partId||unitParts[0];
@@ -3457,13 +3466,51 @@ function closeNotifDropdown(){
   if(btn)btn.setAttribute("aria-expanded","false");
 }
 
+const lockIconSvg='<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
+
+function syncReadNotificationsForCurrentView(){
+  if(typeof CloudService==="undefined"||!CloudService.isReady())return;
+  const st=getAuth();
+  if(!st.signedIn||!active||active.view!=="read"||readingMode||panelClosed)return;
+  if(panelTab!=="q"&&panelTab!=="h")return;
+  const key=currentKey();
+  if(!key)return;
+
+  const openSet=panelTab==="q"?expandedQuestionIds:expandedChidushIds;
+  const openEntries=cloudEntries.filter(e=>e.kind===panelTab&&openSet.has(e.id));
+  if(!openEntries.length)return;
+
+  const entryIds=[];
+  const replyIds=[];
+  for(const e of openEntries){
+    entryIds.push(e.id);
+    for(const r of (e.replies||[])){
+      if(r?.id)replyIds.push(r.id);
+    }
+  }
+  CloudService.markNotificationsReadForContext({
+    unitKey:key,
+    entryIds,
+    replyIds,
+    tab:panelTab
+  });
+}
+
 function buildNotifBellWidget(){
   const wrap=node("div","notif-wrap");
   const bellBtn=button("","notif-bell-btn"+(notificationsData.unreadCount>0?" has-unread":""),ev=>{
     ev.stopPropagation();
     notifDropdownOpen=!notifDropdownOpen;
     const dd=wrap.querySelector(".notif-dropdown");
-    if(dd)dd.hidden=!notifDropdownOpen;
+    if(dd){
+      dd.hidden=!notifDropdownOpen;
+      if(notifDropdownOpen&&window.innerWidth<=720){
+        const rect=bellBtn.getBoundingClientRect();
+        dd.style.top=Math.max(56,Math.round(rect.bottom+8))+"px";
+      }else{
+        dd.style.top="";
+      }
+    }
     bellBtn.setAttribute("aria-expanded",String(notifDropdownOpen));
   });
   bellBtn.setAttribute("aria-label","התראות"+(notificationsData.unreadCount>0?" ("+notificationsData.unreadCount+" חדשות)":""));
@@ -3479,14 +3526,16 @@ function buildNotifBellWidget(){
   dd.setAttribute("role","region");
   dd.setAttribute("aria-label","רשימת התראות");
 
+  // שורה עליונה קבועה תמיד — הכותרת "התראות" וכפתור "סמן הכל כנקרא" גלויים ונגישים גם בטלפון וגם במחשב
   const head=node("div","notif-dd-head");
   head.append(node("strong","","התראות"));
-  if(notificationsData.unreadCount>0){
-    head.append(button("סמן הכל כנקרא","notif-mark-all-btn",async ev=>{
-      ev.stopPropagation();
-      await CloudService.markAllNotificationsRead();
-    }));
-  }
+  const markAllBtn=button("סמן הכל כנקרא","notif-mark-all-btn",async ev=>{
+    ev.stopPropagation();
+    if(notificationsData.unreadCount<=0)return;
+    await CloudService.markAllNotificationsRead();
+  });
+  markAllBtn.disabled=notificationsData.unreadCount<=0;
+  head.append(markAllBtn);
   dd.append(head);
 
   const listWrap=node("div","notif-dd-list");
@@ -3507,7 +3556,8 @@ function buildNotifBellWidget(){
         top.append(node("strong","notif-item-title",stripEmojis(n.title||"התראה")));
         row.append(top);
         if(n.body)row.append(node("p","notif-item-body",stripEmojis(n.body)));
-        row.append(node("span","notif-item-time",formatRelativeHebrewTime(n.createdAt)));
+        const nTime=formatFullHebrewDateTime(n.createdAt)||formatRelativeHebrewTime(n.createdAt);
+        row.append(node("span","notif-item-time",nTime));
         listWrap.append(row);
       }
     };
@@ -3929,7 +3979,7 @@ const REACTION_LABELS={
   todahRaba:"תודה רבה"
 };
 
-let personalAreaState={uid:null,tab:"messages",msgSubTab:"list",innovFilter:"all",trackerCorpus:"bavli",trackerTanakhView:"books",openTractate:"",activity:null,nameRequests:[]};
+let personalAreaState={uid:null,tab:"messages",msgSubTab:"list",innovFilter:"all",notesQuery:"",trackerCorpus:"bavli",trackerTanakhView:"books",openTractate:"",activity:null,nameRequests:[]};
 
 function getCorpusCatalogForTracker(corpus){
   if(corpus==="tanakh"){
@@ -4191,42 +4241,47 @@ function renderPersonalItemsList(container,items,emptyText,isPage=false){
   }
   const list=node("div","personal-items-list");
   for(const item of items){
-    const card=node("article","personal-item-card"+(item.status==="pending"?" is-pending":""));
-    const head=node("div","personal-item-head");
+    const card=node("article","personal-item-card personal-clean-card"+(item.status==="pending"?" is-pending":""));
     const kindLabel=item.itemType==="reply"
       ? (item.parentKind==="h"?"תגובה":"תשובה")
       : (item.kind==="q"?"קושיה":item.subKind==="article"?"מאמר":"חידוש");
-    const stLabel=item.status==="approved"?"מאושר":item.status==="rejected"?"נדחה":"ממתין לאישור";
-    const stCls=item.status==="approved"?"approved-tag":item.status==="rejected"?"rejected-tag":"pending-tag";
 
-    const tags=node("div","personal-item-tags");
-    tags.append(
-      node("span","status-tag "+(item.subKind==="article"?"kind-article":"kind-chidush"),kindLabel),
-      node("span","status-tag "+stCls,stLabel)
-    );
-    if(item.totalReactions>0){
-      tags.append(node("span","personal-react-pill",item.totalReactions+" סימונים"));
-    }
-    head.append(tags);
-
-    const refLbl=formatEntryRefShort(item);
+    const refLbl=formatEntryRefShort(item)||"מקור בבית המדרש";
+    const sourceHref=entrySourceHref(item);
     const directHref=entryHref(item,item.id);
-    if(refLbl){
-      const jump=link(refLbl+" ←",directHref,"source-jump-link");
-      jump.onclick=ev=>{ev.preventDefault();navigateToSourceHash(directHref,isPage?"":"learnerCardDialog");};
-      head.append(jump);
-    }
-    const textLink=link(entrySnippet(item,180),directHref,"personal-item-text-link");
-    textLink.onclick=ev=>{ev.preventDefault();navigateToSourceHash(directHref,isPage?"":"learnerCardDialog");};
-    card.append(head,textLink);
+    const dateStr=formatFullHebrewDateTime(item.createdAt||item.updatedAt);
 
-    const openFoot=node("div","received-event-foot");
-    const tsLine=renderPostTimestamps(item);
-    if(tsLine)openFoot.append(tsLine);
-    const directBtn=link("פתיחה במקור ←",directHref,"text-btn");
-    directBtn.onclick=ev=>{ev.preventDefault();navigateToSourceHash(directHref,isPage?"":"learnerCardDialog");};
-    openFoot.append(directBtn);
-    card.append(openFoot);
+    // שורה עליונה נקייה: מימין שם המקור ככותרת לחיצה, משמאל סוג ההודעה והתאריך העברי בקטן
+    const head=node("div","personal-clean-head");
+    const srcLink=link(refLbl,sourceHref,"personal-source-heading");
+    srcLink.title="פתיחת המקור בבית המדרש";
+    srcLink.onclick=ev=>{ev.preventDefault();navigateToSourceHash(sourceHref,isPage?"":"learnerCardDialog");};
+
+    const metaSide=node("div","personal-clean-meta");
+    metaSide.append(node("span","personal-meta-kind",kindLabel));
+    if(item.status==="pending"){
+      metaSide.append(node("span","status-tag pending-tag","ממתין לאישור"));
+    }else if(item.status==="rejected"){
+      metaSide.append(node("span","status-tag rejected-tag","נדחה"));
+    }
+    if(dateStr){
+      metaSide.append(node("span","personal-meta-date",dateStr));
+    }
+    if(item.totalReactions>0){
+      metaSide.append(node("span","personal-react-pill",item.totalReactions+" סימונים"));
+    }
+    head.append(srcLink,metaSide);
+
+    // מתחת לכותרת: ההודעה שהמשתמש כתב — לחיצה קופצת ישירות להודעה בתוך הדיון
+    const textLink=link("",directHref,"personal-clean-body-link");
+    textLink.title="מעבר ישיר להודעה בתוך הדיון";
+    if(item.title){
+      textLink.append(node("strong","personal-item-subject",stripEmojis(item.title)));
+    }
+    textLink.append(node("span","personal-item-snippet",entrySnippet(item,180)));
+    textLink.onclick=ev=>{ev.preventDefault();navigateToSourceHash(directHref,isPage?"":"learnerCardDialog");};
+
+    card.append(head,textLink);
 
     const replies=Array.isArray(item.incomingReplies)?item.incomingReplies:[];
     if(replies.length){
@@ -4256,6 +4311,96 @@ function renderPersonalItemsList(container,items,emptyText,isPage=false){
     list.append(card);
   }
   container.append(list);
+}
+
+function renderPersonalNotesTab(container,isPage=false){
+  container.replaceChildren();
+  const allNotes=typeof CloudService!=="undefined"?CloudService.getAllPrivateNotes():[];
+
+  const privacyBar=node("div","personal-notes-privacy");
+  const lockSpan=node("span","personal-lock-icon");
+  lockSpan.innerHTML=lockIconSvg;
+  privacyBar.append(
+    lockSpan,
+    node("span","","הערות אישיות פרטיות — רק את/ה רואה אותן. אינן גלויות לשאר הלומדים או למנהלים.")
+  );
+  container.append(privacyBar);
+
+  const searchWrap=node("div","personal-notes-search-wrap");
+  const searchInp=document.createElement("input");
+  searchInp.type="search";
+  searchInp.className="personal-notes-search";
+  searchInp.value=personalAreaState.notesQuery||"";
+  searchInp.placeholder="חיפוש בהערות לפי כותרת, תוכן או שם מקור (למשל: כתובות)...";
+  searchInp.setAttribute("aria-label","חיפוש בהערות האישיות");
+  searchWrap.append(searchInp);
+  container.append(searchWrap);
+
+  const resultsHost=node("div","personal-items-list");
+  container.append(resultsHost);
+
+  const paintList=()=>{
+    resultsHost.replaceChildren();
+    const rawQ=String(personalAreaState.notesQuery||"").trim();
+    const normQ=normalizeHebrew(rawQ);
+    const filtered=normQ
+      ? allNotes.filter(n=>{
+          const refStr=n.refLabel||formatEntryRefShort(n)||"";
+          const hay=normalizeHebrew([n.title||"",n.text||"",refStr].join(" "));
+          return hay.includes(normQ);
+        })
+      : allNotes;
+
+    if(!allNotes.length){
+      resultsHost.append(node("p","empty","עדיין לא כתבת הערות אישיות. פתחו כל פסוק או שורה ועברו ללשונית ״הערות אישיות״."));
+      return;
+    }
+    if(!filtered.length){
+      resultsHost.append(node("p","empty","לא נמצאו הערות אישיות התואמות לחיפוש ״"+stripEmojis(rawQ)+"״."));
+      return;
+    }
+
+    for(const note of filtered){
+      const card=node("article","personal-item-card personal-clean-card personal-note-list-card");
+      const unitParts=String(note.sourceKey||note.id||"").split(":");
+      const partId=note.partId||unitParts[0]||"";
+      const ch=Number(note.chapter)||Number(unitParts[1])||1;
+      const v=Number(note.verse)||Number(unitParts[2])||1;
+      const noteHref=(partId&&lookup.has(partId))?(readUrl(partId,ch,v)+"/notes"):"#home";
+      const refLbl=note.refLabel||formatEntryRefShort(note)||"מקור בבית המדרש";
+      const dateStr=formatFullHebrewDateTime(note.createdAt||note.updatedAt);
+
+      const head=node("div","personal-clean-head");
+      const srcLink=link(refLbl,noteHref,"personal-source-heading");
+      srcLink.title="פתיחת ההערות על מקור זה";
+      srcLink.onclick=ev=>{
+        ev.preventDefault();
+        if(noteHref!=="#home")navigateToSourceHash(noteHref,isPage?"":"learnerCardDialog");
+      };
+      const metaSide=node("div","personal-clean-meta");
+      if(dateStr)metaSide.append(node("span","personal-meta-date",dateStr));
+      head.append(srcLink,metaSide);
+
+      const bodyLink=link("",noteHref,"personal-clean-body-link");
+      if(note.title){
+        bodyLink.append(node("strong","personal-item-subject",stripEmojis(note.title)));
+      }
+      bodyLink.append(node("span","personal-item-snippet",entrySnippet(note,185)));
+      bodyLink.onclick=ev=>{
+        ev.preventDefault();
+        if(noteHref!=="#home")navigateToSourceHash(noteHref,isPage?"":"learnerCardDialog");
+      };
+
+      card.append(head,bodyLink);
+      resultsHost.append(card);
+    }
+  };
+
+  searchInp.addEventListener("input",()=>{
+    personalAreaState.notesQuery=searchInp.value;
+    paintList();
+  });
+  paintList();
 }
 
 function renderPersonalMessagesTab(container,activity,isPage=false){
@@ -4358,21 +4503,16 @@ function renderPersonalReactionsTab(container,activity,isPage=false){
       );
       head.append(whoWrap);
 
-      const refLbl=formatEntryRefShort(ev.item);
+      const refLbl=formatEntryRefShort(ev.item)||"מקור בבית המדרש";
+      const srcLinkHref=entrySourceHref(ev.item);
       const itemLink=entryHref(ev.item,ev.item.id);
-      if(refLbl){
-        const srcJump=link(refLbl+" ←",itemLink,"source-jump-link");
-        srcJump.onclick=e=>{e.preventDefault();navigateToSourceHash(itemLink,isPage?"":"learnerCardDialog");};
-        head.append(srcJump);
-      }
-      const evTextLink=link(entrySnippet(ev.item,150),itemLink,"personal-item-text-link");
+      const srcJump=link(refLbl,srcLinkHref,"personal-source-heading");
+      srcJump.onclick=e=>{e.preventDefault();navigateToSourceHash(srcLinkHref,isPage?"":"learnerCardDialog");};
+      head.append(srcJump);
+
+      const evTextLink=link(entrySnippet(ev.item,150),itemLink,"personal-clean-body-link");
       evTextLink.onclick=e=>{e.preventDefault();navigateToSourceHash(itemLink,isPage?"":"learnerCardDialog");};
       card.append(head,evTextLink);
-      const foot=node("div","received-event-foot");
-      const directJump=link("פתיחת ההודעה המקורית ←",itemLink,"text-btn");
-      directJump.onclick=e=>{e.preventDefault();navigateToSourceHash(itemLink,isPage?"":"learnerCardDialog");};
-      foot.append(directJump);
-      card.append(foot);
       list.append(card);
     }
     container.append(list);
@@ -4551,7 +4691,7 @@ function buildPersonalAreaContent(body,{uid,name,nickname,rankId,stats,activity,
     personalAreaState.tab="messages";
     personalAreaState.msgSubTab="reactions";
   }else{
-    personalAreaState.tab=["messages","innovations","tracker","details"].includes(initialTab)?initialTab:"messages";
+    personalAreaState.tab=["messages","innovations","notes","tracker","details"].includes(initialTab)?initialTab:"messages";
     if(personalAreaState.tab==="messages")personalAreaState.msgSubTab="list";
   }
   personalAreaState.activity=activity||{items:[],receivedBreakdown:{},receivedEvents:[],totalReceived:0};
@@ -4561,10 +4701,11 @@ function buildPersonalAreaContent(body,{uid,name,nickname,rankId,stats,activity,
   const qaCount=allItems.filter(it=>it.itemType==="reply"||it.kind==="q").length;
   const reactCount=personalAreaState.activity.totalReceived||0;
   const innovCount=allItems.filter(it=>it.itemType==="entry"&&it.kind==="h").length||((stats.chidushim||0)+(stats.articles||0));
+  const notesCount=typeof CloudService!=="undefined"?CloudService.getAllPrivateNotes().length:0;
   const progTotals=countTrackerTotals(CloudService.getStudyProgress());
   const pendingReqCount=(personalAreaState.nameRequests||[]).filter(r=>r.status==="pending").length;
 
-  // 4 ריבועי ניווט ראשיים בלבד (ללא שורת לשוניות כפולה מתחתם!)
+  // ריבועי הניווט הראשיים באזור האישי (כולל לשונית הערות אישיות פרטיות)
   const grid=node("div","learner-stats-grid personal-stats-grid");
   const tabBody=node("div","personal-tab-body"+(isPage?" personal-page-tab-body":""));
   tabBody.id=isPage?"personalPageTabBody":"personalTabBody";
@@ -4581,6 +4722,8 @@ function buildPersonalAreaContent(body,{uid,name,nickname,rankId,stats,activity,
       renderPersonalMessagesTab(tabBody,personalAreaState.activity,isPage);
     }else if(personalAreaState.tab==="innovations"){
       renderPersonalInnovationsTab(tabBody,personalAreaState.activity,isPage);
+    }else if(personalAreaState.tab==="notes"){
+      renderPersonalNotesTab(tabBody,isPage);
     }else if(personalAreaState.tab==="details"){
       renderPersonalIdentityTab(tabBody,{name,nickname,myNameReqs:personalAreaState.nameRequests,onRefresh});
     }else{
@@ -4613,6 +4756,14 @@ function buildPersonalAreaContent(body,{uid,name,nickname,rankId,stats,activity,
       numId:""
     },
     {
+      id:"notes",
+      val:String(notesCount),
+      lbl:"הערות אישיות",
+      sub:"פרטי · גלוי לך בלבד",
+      numId:isPage?"personalPageNotesTotalStat":"personalNotesTotalStat",
+      isPrivate:true
+    },
+    {
       id:"tracker",
       val:String(progTotals.allDone),
       lbl:"הספק בלוח הסימון",
@@ -4633,9 +4784,17 @@ function buildPersonalAreaContent(body,{uid,name,nickname,rankId,stats,activity,
     const box=button("","learner-stat-box personal-nav-tile is-clickable",()=>switchTab(t.id));
     const numEl=node("span","learner-stat-num"+(t.isTextVal?" is-text-val":""),t.val);
     if(t.numId)numEl.id=t.numId;
+    const lblEl=node("span","learner-stat-label");
+    if(t.isPrivate){
+      const lIcon=node("span","tile-lock-icon");
+      lIcon.innerHTML=lockIconSvg;
+      lblEl.append(lIcon,document.createTextNode(t.lbl));
+    }else{
+      lblEl.textContent=t.lbl;
+    }
     box.append(
       numEl,
-      node("span","learner-stat-label",t.lbl),
+      lblEl,
       node("span","learner-stat-sub",t.sub)
     );
     navButtons.set(t.id,box);
@@ -5580,6 +5739,7 @@ function renderDiscussionsTab(panel){
     panel.append(card);
   }
   applyPendingFocusHighlight(panel);
+  syncReadNotificationsForCurrentView();
 }
 
 function renderChidushimTab(panel){
@@ -5734,6 +5894,7 @@ function renderChidushimTab(panel){
     panel.append(card);
   }
   applyPendingFocusHighlight(panel);
+  syncReadNotificationsForCurrentView();
 }
 
 function updateReopenToolButton(){
@@ -5914,7 +6075,7 @@ function renderPrivateNotesTab(panel,info){
     return;
   }
   const key=currentKey();
-  const saved=typeof CloudService!=="undefined"?CloudService.getPrivateNote(key):null;
+  const notes=typeof CloudService!=="undefined"?CloudService.getPrivateNotesForSource(key):[];
 
   const box=node("section","private-note-box");
   const head=node("div","private-note-head");
@@ -5923,37 +6084,32 @@ function renderPrivateNotesTab(panel,info){
   iconSpan.innerHTML=notePenSvg;
   headTitle.append(iconSpan,node("strong","","מחברת הערות אישיות"));
   head.append(headTitle,node("span","private-note-badge","פרטי · גלוי לך בלבד"));
-  box.append(head);
 
-  const renderSavedPreview=()=>{
-    const card=node("div","private-note-saved");
-    const bodyEl=node("div","private-note-body");
-    bodyEl.textContent=stripEmojis(saved.text||"");
-    linkifyTorahReferences(bodyEl);
-    const foot=node("div","private-note-foot");
-    const noteTs=renderPostTimestamps(saved)||node("span","meta","נשמר בענן");
-    const acts=node("div","private-note-actions");
-    acts.append(
-      button("עריכה","outline",()=>renderEditorView(saved.text||"")),
-      button("מחיקה","mod-reject-btn",async ()=>{
-        try{
-          await CloudService.deletePrivateNote(key);
-          showToast("ההערה האישית נמחקה.");
-          updatePanel();
-        }catch(err){showToast(err?.message||"המחיקה לא הצליחה.");}
-      })
-    );
-    foot.append(noteTs,acts);
-    card.append(bodyEl,foot);
-    box.replaceChildren(head,card);
-  };
+  const newBtn=button("＋ הערה אישית חדשה","primary full private-note-add-btn",()=>openNoteComposer(null));
+  const composerSlot=node("div","private-note-composer-slot");
+  const listSlot=node("div","private-notes-list");
 
-  const renderEditorView=(initialText="")=>{
+  const openNoteComposer=(editingNote=null)=>{
+    composerSlot.replaceChildren();
     const form=node("form","private-note-form");
+    form.append(node("div","private-note-form-title",editingNote?"עריכת הערה אישית":"הערה אישית חדשה"));
+
+    const titleLbl=node("label","private-note-title-label","כותרת קצרה (לא חובה)");
+    const titleInp=document.createElement("input");
+    titleInp.type="text";
+    titleInp.maxLength=120;
+    titleInp.value=stripEmojis(editingNote?.title||"");
+    titleInp.placeholder="למשל: קושיה על רש״י, סיכום הסוגיה...";
+    titleInp.addEventListener("input",()=>{
+      const clean=stripEmojis(titleInp.value);
+      if(clean!==titleInp.value){titleInp.value=clean;showToast("אימוג׳ים אינם מותרים באתר והוסרו אוטומטית.");}
+    });
+    titleLbl.append(titleInp);
+
     const ta=document.createElement("textarea");
-    ta.rows=6;
+    ta.rows=5;
     ta.maxLength=5000;
-    ta.value=stripEmojis(initialText);
+    ta.value=stripEmojis(editingNote?.text||"");
     ta.placeholder="כתבו כאן הערה אישית על הפסוק או השורה... אפשר לציין מראי מקומות כמו ״בראשית א׳, א׳״ או ״ברכות ב׳ ע״א״ והם יהפכו לקישור אוטומטי.";
     ta.addEventListener("input",()=>{
       const clean=stripEmojis(ta.value);
@@ -5965,24 +6121,34 @@ function renderPrivateNotesTab(panel,info){
         form.requestSubmit();
       }
     });
+
     const acts=node("div","private-note-form-actions");
-    const saveBtn=node("button","primary","שמירת הערה");
+    const saveBtn=node("button","primary",editingNote?"שמירת שינויים":"שמירת הערה");
     saveBtn.type="submit";
-    acts.append(saveBtn);
-    if(saved?.text){
-      acts.append(button("ביטול","outline",renderSavedPreview));
-    }
+    acts.append(saveBtn,button("ביטול","outline",()=>{composerSlot.replaceChildren();}));
+
     form.onsubmit=async ev=>{
       ev.preventDefault();
+      const bodyVal=stripEmojis(ta.value).trim();
+      if(!bodyVal){
+        showToast("נא לכתוב תוכן להערה האישית.");
+        ta.focus();
+        return;
+      }
       saveBtn.disabled=true;
       try{
-        const res=await CloudService.savePrivateNote(key,ta.value,{
-          refLabel:refName(info),
-          partId:info.part.id,
-          chapter:info.chapter,
-          verse:info.verse
-        });
-        showToast(res.deleted?"ההערה נמחקה.":"ההערה האישית נשמרה בענן.");
+        if(editingNote){
+          await CloudService.updatePrivateNote(editingNote.id,{title:titleInp.value,text:bodyVal});
+          showToast("ההערה האישית עודכנה.");
+        }else{
+          await CloudService.createPrivateNote(key,{title:titleInp.value,text:bodyVal},{
+            refLabel:refName(info),
+            partId:info.part.id,
+            chapter:info.chapter,
+            verse:info.verse
+          });
+          showToast("ההערה האישית נשמרה בענן.");
+        }
         updatePanel();
       }catch(err){
         showToast(err?.message||"שמירת ההערה לא הצליחה.");
@@ -5990,13 +6156,42 @@ function renderPrivateNotesTab(panel,info){
         saveBtn.disabled=false;
       }
     };
-    form.append(ta,acts);
-    box.replaceChildren(head,form);
+    form.append(titleLbl,ta,acts);
+    composerSlot.append(form);
     ta.focus();
   };
 
-  if(saved?.text)renderSavedPreview();
-  else renderEditorView("");
+  if(!notes.length){
+    listSlot.append(node("p","empty","עדיין אין לך הערות אישיות על הקטע הזה. לחצו על ״＋ הערה אישית חדשה״ כדי לכתוב."));
+  }else{
+    for(const note of notes){
+      const card=node("article","private-note-saved");
+      if(note.title){
+        card.append(node("h4","private-note-card-title",stripEmojis(note.title)));
+      }
+      const bodyEl=node("div","private-note-body");
+      bodyEl.textContent=stripEmojis(note.text||"");
+      linkifyTorahReferences(bodyEl);
+      const foot=node("div","private-note-foot");
+      const noteTs=renderPostTimestamps(note)||node("span","meta","נשמר בענן");
+      const acts=node("div","private-note-actions");
+      acts.append(
+        button("עריכה","outline",()=>openNoteComposer(note)),
+        button("מחיקה","mod-reject-btn",async ()=>{
+          try{
+            await CloudService.deletePrivateNoteById(note.id);
+            showToast("ההערה האישית נמחקה.");
+            updatePanel();
+          }catch(err){showToast(err?.message||"המחיקה לא הצליחה.");}
+        })
+      );
+      foot.append(noteTs,acts);
+      card.append(bodyEl,foot);
+      listSlot.append(card);
+    }
+  }
+
+  box.append(head,newBtn,composerSlot,listSlot);
   panel.append(box);
 }
 
@@ -6518,6 +6713,22 @@ if(typeof CloudService!=="undefined"){
   });
   CloudService.onPrivateNotesChange(()=>{
     refreshVersePrivateNoteMarks();
+    const notesTotal=String(CloudService.getAllPrivateNotes().length);
+    const nStat=$("personalNotesTotalStat");
+    if(nStat)nStat.textContent=notesTotal;
+    const npStat=$("personalPageNotesTotalStat");
+    if(npStat)npStat.textContent=notesTotal;
+    if($("learnerCardDialog")?.open&&personalAreaState.tab==="notes"){
+      const tb=$("personalTabBody");
+      if(tb)renderPersonalNotesTab(tb,false);
+    }
+    if(lastView==="personal"&&personalAreaState.tab==="notes"){
+      const ptb=$("personalPageTabBody");
+      if(ptb)renderPersonalNotesTab(ptb,true);
+    }
+    if(active?.view==="read"&&panelTab==="n"&&!document.querySelector(".private-note-form")){
+      updatePanel();
+    }
   });
   CloudService.onProgressChange(prog=>{
     if(lastView==="home")refreshHomeAnchors();
@@ -6539,6 +6750,7 @@ if(typeof CloudService!=="undefined"){
   CloudService.onNotificationsChange(data=>{
     notificationsData=data;
     renderAuthBar();
+    syncReadNotificationsForCurrentView();
   });
   CloudService.onChatsChange(data=>{
     chatsData=data;

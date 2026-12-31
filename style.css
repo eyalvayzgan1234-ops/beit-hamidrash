@@ -4750,9 +4750,190 @@ dialog.personal-area-dialog {
 }
 
 .personal-stats-grid {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 10px;
   margin-bottom: 16px;
+}
+
+.tile-lock-icon {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 4px;
+  vertical-align: -2px;
+  color: var(--muted);
+}
+
+.tile-lock-icon svg,
+.personal-lock-icon svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Clean Personal Area Message & Note Cards */
+.personal-clean-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-bottom: 6px;
+  margin-bottom: 7px;
+  border-bottom: 1px solid var(--line);
+}
+
+.personal-source-heading {
+  font-family: var(--font-verse);
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--primary);
+  text-decoration: none;
+  line-height: 1.3;
+}
+
+.personal-source-heading:hover {
+  color: var(--gold);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.personal-clean-meta {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.personal-meta-kind {
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.personal-meta-date {
+  color: var(--muted);
+}
+
+.personal-clean-body-link {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  color: var(--ink);
+  text-decoration: none;
+  padding: 4px 6px;
+  margin: 0 -6px;
+  border-radius: 8px;
+  transition: background 0.13s;
+}
+
+.personal-clean-body-link:hover {
+  background: var(--soft);
+}
+
+.personal-item-subject {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--primary);
+}
+
+.personal-item-snippet {
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--ink);
+}
+
+/* Personal Area Private Notes Tab + Search */
+.personal-notes-privacy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  background: var(--soft);
+  border: 1px solid var(--line);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.personal-lock-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--primary);
+  flex-shrink: 0;
+}
+
+.personal-notes-search-wrap {
+  margin-bottom: 12px;
+}
+
+.personal-notes-search {
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--white);
+  color: var(--ink);
+  font-size: 14px;
+}
+
+/* Multi Private Notes inside Study Panel */
+.private-note-add-btn {
+  margin-bottom: 12px;
+}
+
+.private-notes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.private-note-form-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--primary);
+  margin-bottom: 8px;
+}
+
+.private-note-title-label {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+
+.private-note-title-label input {
+  margin-top: 4px;
+}
+
+.private-note-card-title {
+  margin: 0 0 6px;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--primary);
+}
+
+:root[data-theme="night"] .personal-source-heading,
+:root[data-theme="night"] .personal-item-subject,
+:root[data-theme="night"] .private-note-card-title,
+:root[data-theme="night"] .private-note-form-title,
+:root[data-theme="night"] .personal-lock-icon {
+  color: var(--gold-light);
+}
+
+:root[data-theme="night"] .personal-clean-body-link:hover {
+  background: #2B251E;
+}
+
+:root[data-theme="night"] .personal-notes-privacy {
+  background: var(--soft);
+  border-color: var(--line);
 }
 
 .personal-nav-tile {
@@ -5511,34 +5692,51 @@ dialog.personal-area-dialog {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 12px 14px;
+  padding: 11px 14px;
   border-bottom: 1px solid var(--line);
   background: var(--paper);
+  flex-shrink: 0;
+  position: sticky;
+  top: 0;
+  z-index: 3;
 }
 
 .notif-dd-head strong {
   font: 700 16px/1.2 var(--font-verse);
   color: var(--primary);
+  white-space: nowrap;
 }
 
 .notif-mark-all-btn {
-  border: 0;
-  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  white-space: nowrap;
+  border: 1px solid var(--line-strong);
+  background: var(--white);
   color: var(--primary);
   font-size: 12.5px;
   font-weight: 700;
   cursor: pointer;
-  padding: 3px 6px;
-  border-radius: 6px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  transition: background 0.13s, color 0.13s, border-color 0.13s;
 }
 
-.notif-mark-all-btn:hover {
+.notif-mark-all-btn:hover:not(:disabled) {
   background: var(--soft);
+  border-color: var(--primary);
   color: var(--gold);
+}
+
+.notif-mark-all-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .notif-dd-list {
   overflow-y: auto;
+  flex: 1 1 auto;
   max-height: 58vh;
   padding: 6px 0;
 }
@@ -6141,11 +6339,16 @@ dialog.chat-dialog[open] {
   }
   .notif-dropdown {
     position: fixed;
-    top: 64px;
-    left: 12px;
-    right: 12px;
+    top: 96px;
+    left: 10px;
+    right: 10px;
     width: auto;
     max-width: none;
+    max-height: calc(100dvh - 116px);
+    z-index: 200;
+  }
+  .notif-dd-list {
+    max-height: calc(100dvh - 172px);
   }
   dialog.chat-dialog {
     width: 96vw;
