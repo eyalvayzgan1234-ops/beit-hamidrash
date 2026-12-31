@@ -209,8 +209,12 @@ service cloud.firestore {
         );
 
       allow update: if isSignedIn() && (
-        /* משיב ומנהל בית המדרש: אישור/דחייה, העברה לצריך עיון, סגירת מעגל, או סימון תגובה */
-        isModerator()
+        /* מנהל בית המדרש: שליטה מלאה — אישור/דחייה/הסרה, העברה וביטול "צריך עיון", ושחזור */
+        isAdmin()
+        /* משיב: אישור ודחיית הודעות ממתינות בלבד (ללא העברה ישירה ל"צריך עיון") */
+        || (isModerator()
+          && request.resource.data.tzarichIyun == resource.data.tzarichIyun
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'moderatedBy', 'approvedAt', 'approvedBy', 'rejectedAt', 'rejectedBy', 'unitKey', 'partId', 'chapter', 'verse', 'updatedAt']))
         /* בעל ההודעה: עריכת תוכן בלבד (ללא שינוי סטטוס וללא העברה לצריך עיון) */
         || (resource.data.authorUid == request.auth.uid
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'text', 'html', 'format', 'authorName', 'source', 'quote', 'subKind', 'editedAt', 'updatedAt'])
@@ -256,6 +260,28 @@ service cloud.firestore {
         /* כל לומד מחובר: סימונים תורניים בלבד */
         || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactions', 'reactionUsers'])
       );
+
+      allow delete: if isAdmin();
+    }
+
+    /* בקשות מחיקה ובקשות להעברה ל"צריך עיון" - המשתמש שולח בקשה, ורק מנהל בית המדרש מאשר או דוחה */
+    match /action_requests/{requestId} {
+      allow read: if isSignedIn() && (resource.data.requesterUid == request.auth.uid || isAdmin());
+
+      allow create: if isSignedIn()
+        && request.resource.data.requesterUid == request.auth.uid
+        && request.resource.data.status == 'pending'
+        && request.resource.data.type in ['delete', 'tzarich']
+        && request.resource.data.itemType in ['entry', 'reply']
+        && request.resource.data.itemId is string
+        && request.resource.data.itemId.size() > 0
+        && (
+          request.resource.data.type == 'tzarich'
+          || (request.resource.data.type == 'delete' && request.resource.data.itemAuthorUid == request.auth.uid)
+        );
+
+      allow update: if isAdmin()
+        && request.resource.data.status in ['approved', 'rejected'];
 
       allow delete: if isAdmin();
     }

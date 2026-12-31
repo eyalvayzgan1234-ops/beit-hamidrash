@@ -26,6 +26,7 @@ const CloudService = (() => {
   let pendingUnsubEntries = null;
   let pendingUnsubReplies = null;
   let pendingUnsubNameReqs = null;
+  let pendingUnsubActionReqs = null;
   let unitUnsubs = [];
 
   let studyProgress = { tanakh: {}, bavli: {}, yerushalmi: {}, mishnah: {} };
@@ -59,6 +60,7 @@ const CloudService = (() => {
     entries: [],
     replies: [],
     nameRequests: [],
+    actionRequests: [],
     listeners: []
   };
 
@@ -207,22 +209,31 @@ const CloudService = (() => {
     if (pendingUnsubEntries) { pendingUnsubEntries(); pendingUnsubEntries = null; }
     if (pendingUnsubReplies) { pendingUnsubReplies(); pendingUnsubReplies = null; }
     if (pendingUnsubNameReqs) { pendingUnsubNameReqs(); pendingUnsubNameReqs = null; }
+    if (pendingUnsubActionReqs) { pendingUnsubActionReqs(); pendingUnsubActionReqs = null; }
     pendingState.entries = [];
     pendingState.replies = [];
     pendingState.nameRequests = [];
+    pendingState.actionRequests = [];
     notifyPending();
   }
 
-  function notifyPending() {
+  function buildPendingPayload() {
     const isAdmin = getAuthState().isAdmin;
     const nameReqs = isAdmin ? pendingState.nameRequests : [];
-    const payload = {
+    const actionReqs = isAdmin ? pendingState.actionRequests : [];
+    const messageTotal = pendingState.entries.length + pendingState.replies.length;
+    return {
       entries: pendingState.entries,
       replies: pendingState.replies,
       nameRequests: nameReqs,
-      messageTotal: pendingState.entries.length + pendingState.replies.length,
-      total: pendingState.entries.length + pendingState.replies.length + nameReqs.length
+      actionRequests: actionReqs,
+      messageTotal,
+      total: messageTotal + nameReqs.length + actionReqs.length
     };
+  }
+
+  function notifyPending() {
+    const payload = buildPendingPayload();
     for (const fn of pendingState.listeners) {
       try { fn(payload); } catch {}
     }
@@ -230,15 +241,7 @@ const CloudService = (() => {
 
   function onPendingChange(fn) {
     pendingState.listeners.push(fn);
-    const isAdmin = getAuthState().isAdmin;
-    const nameReqs = isAdmin ? pendingState.nameRequests : [];
-    fn({
-      entries: pendingState.entries,
-      replies: pendingState.replies,
-      nameRequests: nameReqs,
-      messageTotal: pendingState.entries.length + pendingState.replies.length,
-      total: pendingState.entries.length + pendingState.replies.length + nameReqs.length
-    });
+    fn(buildPendingPayload());
     return () => { pendingState.listeners = pendingState.listeners.filter(f => f !== fn); };
   }
 
@@ -275,6 +278,16 @@ const CloudService = (() => {
           snap.forEach(doc => list.push({ id: doc.id, ...doc.data() }));
           list.sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
           pendingState.nameRequests = list;
+          notifyPending();
+        }, () => {});
+
+      pendingUnsubActionReqs = db.collection("action_requests")
+        .where("status", "==", "pending")
+        .onSnapshot(snap => {
+          const list = [];
+          snap.forEach(doc => list.push({ id: doc.id, ...doc.data() }));
+          list.sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
+          pendingState.actionRequests = list;
           notifyPending();
         }, () => {});
     }
@@ -1182,17 +1195,150 @@ const CloudService = (() => {
     return { id: ref.id, status };
   }
 
-  /* ---------- Move Question to "צריך עיון" (Meshiv & Admin ONLY) ---------- */
+  /* ---------- Move / Return "צריך עיון", Soft-Delete & User Action Requests (Admin Approval ONLY) ---------- */
   async function moveEntryToTzarich(entryId) {
     const st = getAuthState();
-    if (!isReady() || !st.canTzarich) {
-      throw new Error("רק משיב או מנהל בית המדרש רשאים להעביר קושיה לצריך עיון.");
+    if (!isReady() || !st.isAdmin) {
+      throw new Error("רק מנהל בית המדרש יכול להעביר שאלה ישירות ל״צריך עיון״.");
     }
     await db.collection("entries").doc(entryId).update({
       tzarichIyun: true,
       wasTzarichResolved: false,
       updatedAt: firebase.firestore.FieldValue.serverTimestamp()
     });
+  }
+
+  async function removeEntryFromTzarich(entryId) {
+    const st = getAuthState();
+    if (!isReady() || !st.isAdmin) {
+      throw new Error("רק מנהל בית המדרש יכול לבטל סטטוס ״צריך עיון״.");
+    }
+    await db.collection("entries").doc(entryId).update({
+      tzarichIyun: false,
+      updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+    });
+  }
+
+  async function softDeleteItem(itemType, docId) {
+    const st = getAuthState();
+    if (!isReady() || !st.isAdmin) {
+      throw new Error("מחיקה ישירה זמינה למנהל בית המדרש בלבד.");
+    }
+    await setItemStatus(itemType, docId, "rejected");
+  }
+
+  async function submitActionRequest({ type, itemType, item }) {
+    const st = getAuthState();
+    if (!isReady() || !st.signedIn) {
+      throw new Error("יש להתחבר עם גוגל כדי לשלוח בקשה למנהל.");
+    }
+    if (type !== "delete" && type !== "tzarich") {
+      throw new Error("סוג בקשה לא תקין.");
+    }
+    if (!item?.id) throw new Error("הפריט לא נמצא.");
+    if (type === "delete" && item.authorUid !== st.user.uid) {
+      throw new Error("ניתן לבקש מחיקה אך ורק על תוכן שכתבת בעצמך.");
+    }
+
+    // מניעת בקשה כפולה שכבר ממתינה לאישור מאותו משתמש על אותו פריט
+    try {
+      const existingSnap = await db.collection("action_requests")
+        .where("requesterUid", "==", st.user.uid)
+        .where("status", "==", "pending")
+        .get();
+      let dup = false;
+      existingSnap.forEach(d => {
+        const data = d.data() || {};
+        if (data.type === type && data.itemId === item.id) dup = true;
+      });
+      if (dup) return { alreadyPending: true };
+    } catch {}
+
+    const coords = parseUnitCoords(item.unitKey, item);
+    const requesterName = getPublicName(st.profile);
+    const itemKind = itemType === "reply"
+      ? (item.parentKind === "h" ? "תגובה" : "תשובה")
+      : (item.kind === "q" ? "קושיה" : item.subKind === "article" ? "מאמר" : "חידוש");
+
+    const reqDoc = {
+      type,
+      itemType: itemType === "reply" ? "reply" : "entry",
+      itemId: item.id,
+      itemKind,
+      unitKey: coords.unitKey || item.unitKey || "",
+      partId: coords.partId || item.partId || "",
+      chapter: coords.chapter || item.chapter || 1,
+      verse: coords.verse || item.verse || 1,
+      refLabel: cleanName(item.refLabel || "", ""),
+      kind: item.kind || "",
+      parentKind: item.parentKind || "",
+      itemTitle: cleanName(item.title || item.parentTitle || "", "").slice(0, 120),
+      itemText: shortNotifText(item.text || "", 260),
+      itemAuthorUid: item.authorUid || "",
+      itemAuthorName: cleanName(item.authorName || item.author || "לומד"),
+      requesterUid: st.user.uid,
+      requesterName,
+      requesterRank: st.rankId || "mevakesh",
+      status: "pending",
+      createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+      updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+    };
+
+    const ref = await db.collection("action_requests").add(reqDoc);
+    const titleStr = type === "delete"
+      ? (requesterName + " ביקש למחוק " + itemKind)
+      : (requesterName + " ביקש להעביר קושיה ל״צריך עיון״");
+    const bodyStr = [reqDoc.refLabel, reqDoc.itemTitle ? ("״" + reqDoc.itemTitle + "״") : shortNotifText(reqDoc.itemText, 85)].filter(Boolean).join(" · ");
+
+    notifyAdmins({
+      type: "action_request",
+      title: titleStr,
+      body: bodyStr,
+      targetHash: "#admin/requests",
+      targetId: ref.id
+    });
+
+    return { id: ref.id, alreadyPending: false };
+  }
+
+  async function resolveActionRequest(requestId, approve) {
+    const st = getAuthState();
+    if (!isReady() || !st.isAdmin) {
+      throw new Error("אישור או דחייה של בקשות זמינים למנהל בית המדרש בלבד.");
+    }
+    const reqRef = db.collection("action_requests").doc(requestId);
+    const snap = await reqRef.get();
+    if (!snap.exists) throw new Error("הבקשה לא נמצאה.");
+    const reqData = snap.data() || {};
+
+    if (approve) {
+      if (reqData.type === "delete") {
+        await setItemStatus(reqData.itemType === "reply" ? "reply" : "entry", reqData.itemId, "rejected");
+      } else if (reqData.type === "tzarich") {
+        await moveEntryToTzarich(reqData.itemId);
+      }
+    }
+
+    await reqRef.update({
+      status: approve ? "approved" : "rejected",
+      reviewedBy: st.user.uid,
+      updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+    });
+
+    if (reqData.requesterUid && reqData.requesterUid !== st.user.uid) {
+      const isDel = reqData.type === "delete";
+      const notifTitle = isDel
+        ? (approve ? "בקשת המחיקה שלך אושרה" : "בקשת המחיקה שלך לא אושרה")
+        : (approve ? "הבקשה להעברה ל״צריך עיון״ אושרה" : "הבקשה להעברה ל״צריך עיון״ לא אושרה");
+      const notifBody = [reqData.refLabel, reqData.itemTitle ? ("״" + reqData.itemTitle + "״") : shortNotifText(reqData.itemText, 85)].filter(Boolean).join(" · ");
+      sendNotification(reqData.requesterUid, {
+        type: "action_request",
+        title: notifTitle,
+        body: notifBody,
+        targetHash: isDel ? "#personal/messages" : buildTargetHashForDoc(reqData, reqData.itemId),
+        targetId: reqData.itemId || requestId
+      });
+    }
   }
 
   /* ---------- Toggle Torah Reactions (Exclusive Single Choice per User + Stats + Notification) ---------- */
@@ -2128,6 +2274,10 @@ const CloudService = (() => {
     updateReplyContent,
     createReply,
     moveEntryToTzarich,
+    removeEntryFromTzarich,
+    softDeleteItem,
+    submitActionRequest,
+    resolveActionRequest,
     toggleReaction,
     setItemStatus,
     fetchModerationHistory,

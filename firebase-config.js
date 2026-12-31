@@ -41,11 +41,11 @@ const USER_RANKS = {
   meshiv: {
     id: "meshiv",
     label: "משיב",
-    description: "אישור ודחיית הודעות ממתינות והעברה לצריך עיון",
+    description: "אישור ודחיית הודעות ממתינות",
     order: 3,
     canAutoPublish: true,
     canModerate: true,
-    canTzarich: true,
+    canTzarich: false,
     canAdmin: false
   },
   admin: {

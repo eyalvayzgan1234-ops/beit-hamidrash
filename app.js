@@ -3676,7 +3676,7 @@ async function loadCommentariesSefariaOnly(host,info,unitKey,isStale){
 let cloudUnitKey="";
 let cloudEntries=[];
 let cloudLoaded=false;
-let pendingModData={entries:[],replies:[],nameRequests:[],messageTotal:0,total:0};
+let pendingModData={entries:[],replies:[],nameRequests:[],actionRequests:[],messageTotal:0,total:0};
 let notificationsData={items:[],unreadCount:0};
 let notifDropdownOpen=false;
 let chatsData={items:[],totalUnread:0};
@@ -3765,6 +3765,7 @@ function navigateToNotification(notif){
   }
   const target=notif?.targetHash||"#home";
   if(target==="#admin/pending"){openAdminDialog("pending");return;}
+  if(target==="#admin/requests"){openAdminDialog("requests");return;}
   if(target==="#admin/names"){openAdminDialog("names");return;}
   if(target==="#admin/reports"){openAdminDialog("reports");return;}
   if(target.startsWith("#chat/")){
@@ -5312,10 +5313,12 @@ function renderAdminDialogContent(){
 
   tabsEl.replaceChildren();
   const msgPendingCnt=pendingModData.messageTotal??(pendingModData.entries.length+pendingModData.replies.length);
+  const actPendingCnt=(pendingModData.actionRequests||[]).length;
   const namePendingCnt=(pendingModData.nameRequests||[]).length;
   const tabDefs=[["pending","אישור הודעות ("+msgPendingCnt+")"]];
   if(st.isAdmin){
     tabDefs.push(
+      ["requests","בקשות מחיקה וצ״ע ("+actPendingCnt+")"],
       ["names","בקשות שינוי שם / כינוי ("+namePendingCnt+")"],
       ["users","ניהול משתמשים"],
       ["reports","דיווחים"]
@@ -5332,6 +5335,8 @@ function renderAdminDialogContent(){
   bodyEl.replaceChildren();
   if(adminActiveTab==="pending"){
     renderAdminApprovalsView(bodyEl);
+  }else if(adminActiveTab==="requests"&&st.isAdmin){
+    renderAdminActionRequestsTab(bodyEl);
   }else if(adminActiveTab==="names"&&st.isAdmin){
     renderAdminNameRequestsTab(bodyEl);
   }else if(adminActiveTab==="users"&&st.isAdmin){
@@ -5341,13 +5346,78 @@ function renderAdminDialogContent(){
   }
 }
 
+function renderAdminActionRequestsTab(bodyEl){
+  const list=pendingModData.actionRequests||[];
+  if(!list.length){
+    bodyEl.append(node("p","empty","אין כרגע בקשות מחיקה או בקשות להעברה ל״צריך עיון״ הממתינות לאישור."));
+    return;
+  }
+  for(const req of list){
+    const isDelete=(req.type==="delete");
+    const card=node("article","admin-card");
+    const directHref=entryHref(req,req.itemId);
+    const refLbl=req.refLabel||formatEntryRefShort(req)||"מקור בבית המדרש";
+    const reqTimeStr=formatFullHebrewDateTime(req.createdAt);
+
+    const head=node("div","admin-card-head");
+    const left=node("div","admin-card-meta-stack");
+    const badgeText=isDelete
+      ? ("בקשת מחיקה · "+(req.itemKind||"הודעה"))
+      : "בקשה להעברה ל״צריך עיון״";
+    left.append(
+      node("span","status-tag "+(isDelete?"rejected-tag":"tzarich-tag"),badgeText),
+      renderAuthorMeta(req.requesterName||"לומד",req.requesterUid,req.requesterRank,"")
+    );
+    if(reqTimeStr){
+      left.append(node("div","post-time-line","נשלח: "+reqTimeStr));
+    }
+    head.append(left);
+    if(directHref!=="#home"){
+      const jump=link(refLbl+" ←",directHref,"source-jump-link");
+      jump.onclick=ev=>{ev.preventDefault();navigateToSourceHash(directHref,"adminDialog");};
+      head.append(jump);
+    }else{
+      head.append(node("span","admin-source-chip","מקור: "+refLbl));
+    }
+    card.append(head);
+
+    if(req.itemTitle){
+      card.append(node("h4","admin-card-subject",stripEmojis(req.itemTitle)));
+    }
+    if(req.itemText){
+      card.append(node("p","admin-req-excerpt",stripEmojis(req.itemText)));
+    }
+    if(req.itemAuthorName&&req.itemAuthorName!==req.requesterName){
+      card.append(node("div","meta","נכתב על ידי: "+stripEmojis(req.itemAuthorName)));
+    }
+
+    const modBar=node("div","inline-mod-bar");
+    modBar.append(
+      button(isDelete?"אישור והעברה לסל מחיקה":"אישור והעברה ל״צריך עיון״","mod-approve-btn",async ()=>{
+        try{
+          await CloudService.resolveActionRequest(req.id,true);
+          showToast(isDelete?"הפריט הועבר לסל המחיקה (ניתן לשחזר משם).":"השאלה הועברה ל״צריך עיון״.");
+        }catch(err){showToast(err?.message||"אישור הבקשה לא הצליח.");}
+      }),
+      button("דחייה","mod-reject-btn",async ()=>{
+        try{
+          await CloudService.resolveActionRequest(req.id,false);
+          showToast("הבקשה נדחתה.");
+        }catch(err){showToast(err?.message||"דחיית הבקשה לא הצליחה.");}
+      })
+    );
+    card.append(modBar);
+    bodyEl.append(card);
+  }
+}
+
 function renderAdminApprovalsView(bodyEl){
   const msgPendingCnt=pendingModData.messageTotal??(pendingModData.entries.length+pendingModData.replies.length);
   const subBar=node("div","sub-filter-bar admin-mod-subtabs");
   const subDefs=[
     ["pending","ממתין לאישור ("+msgPendingCnt+")"],
     ["approved","אושרו"],
-    ["rejected","נדחו / הוסרו"]
+    ["rejected","סל מחיקה · נדחו והוסרו"]
   ];
   for(const [id,label] of subDefs){
     const b=button(label,"filter-pill"+(adminModSubTab===id?" active":""),()=>{
@@ -5558,7 +5628,8 @@ async function renderAdminHistoryTab(bodyEl,targetStatus){
           }catch(err){showToast(err?.message||"השחזור לא הצליח.");}
         }));
         if(st.isAdmin){
-          modBar.append(button("מחיקה לצמיתות","quiet-report-btn",async ()=>{
+          modBar.append(button("מחיקה סופית לצמיתות","quiet-report-btn",async ()=>{
+            if(!window.confirm("למחוק את הפריט לצמיתות ממסד הנתונים? לא ניתן יהיה לשחזר לאחר מכן."))return;
             try{
               await CloudService.deleteItemPermanently(item.itemType,item.id);
               showToast("ההודעה נמחקה לצמיתות.");
@@ -5695,6 +5766,29 @@ function makeCloudReactionButton(collectionName,obj,rKey,label,extraCls,extraSet
   btn.append(document.createTextNode(label));
   if(count>0)btn.append(node("span","react-count",String(count)));
   return btn;
+}
+
+async function handleDeleteItemAction(itemType,item){
+  const st=getAuth();
+  if(!st.signedIn||!item?.id)return;
+  if(st.isAdmin){
+    if(!window.confirm("להעביר פריט זה לסל המחיקה? (ניתן יהיה לשחזר אותו מפאנל המנהל)"))return;
+    try{
+      await CloudService.softDeleteItem(itemType,item.id);
+      showToast("הפריט הועבר לסל המחיקה (ניתן לשחזר מפאנל המנהל).");
+    }catch(err){showToast(err?.message||"המחיקה לא הצליחה.");}
+    return;
+  }
+  if(item.authorUid!==st.user?.uid){
+    showToast("ניתן לבקש מחיקה אך ורק על תוכן שכתבת בעצמך.");
+    return;
+  }
+  try{
+    const res=await CloudService.submitActionRequest({type:"delete",itemType,item});
+    showToast(res?.alreadyPending
+      ? "בקשת מחיקה עבור פריט זה כבר ממתינה לאישור מנהל."
+      : "בקשת המחיקה נשלחה וממתינה לאישור מנהל בית המדרש.");
+  }catch(err){showToast(err?.message||"שליחת בקשת המחיקה לא הצליחה.");}
 }
 
 function isOpenTzarich(e){
@@ -5985,6 +6079,7 @@ function renderDiscussionsTab(panel){
         const canEditReply=st.signedIn&&(r.authorUid===st.user?.uid||st.isAdmin);
         if(canEditReply){
           rTools.append(button("עריכה","text-btn",()=>editNote("editReply",r)));
+          rTools.append(button("מחיקה","quiet-delete-btn",()=>handleDeleteItemAction("reply",r)));
         }
         rTools.append(button("דיווח","quiet-report-btn",()=>openReportDialog("תשובה ("+refName(active)+")",{type:"reply",entryId:e.id,replyId:r.id})));
         rFoot.append(rTools);
@@ -6022,6 +6117,7 @@ function renderDiscussionsTab(panel){
             const canEditSub=st.signedIn&&(sr.authorUid===st.user?.uid||st.isAdmin);
             if(canEditSub){
               srTools.append(button("עריכה","text-btn",()=>editNote("editReply",sr)));
+              srTools.append(button("מחיקה","quiet-delete-btn",()=>handleDeleteItemAction("reply",sr)));
             }
             srTools.append(button("דיווח","quiet-report-btn",()=>openReportDialog("תגובה בדיון ("+refName(active)+")",{type:"reply",entryId:e.id,replyId:sr.id})));
             srFoot.append(srTools);
@@ -6044,14 +6140,35 @@ function renderDiscussionsTab(panel){
     if(canEdit){
       if(mainActs.childNodes.length)mainActs.append(document.createTextNode("·"));
       mainActs.append(button("עריכה","text-btn",()=>editNote("edit",e)));
+      mainActs.append(document.createTextNode("·"));
+      mainActs.append(button("מחיקה","quiet-delete-btn",()=>handleDeleteItemAction("entry",e)));
     }
-    // "העבר לצריך עיון" is available ONLY to משיב and מנהל בית המדרש!
-    if(st.canTzarich&&!isPending&&!isOpenTzarich(e)){
-      mainActs.append(button("העבר ל״צריך עיון״","tzarich-move-btn",async ()=>{
+    // העברה ל"צריך עיון" וביטול — ישירות למנהל בית המדרש בלבד; למשתמשים רגילים שליחת בקשה לאישור מנהל
+    if(st.isAdmin&&!isPending){
+      if(!isOpenTzarich(e)){
+        mainActs.append(button("העבר ל״צריך עיון״","tzarich-move-btn",async ()=>{
+          try{
+            await CloudService.moveEntryToTzarich(e.id);
+            loopToastMsg="הקושיה הועברה ללשונית ״צריך עיון״.";
+          }catch(err){showToast(err?.message||"הפעולה לא הצליחה.");}
+        }));
+      }else{
+        mainActs.append(button("החזר לרגילות","tzarich-move-btn",async ()=>{
+          try{
+            await CloudService.removeEntryFromTzarich(e.id);
+            qFilter="regular";
+            loopToastMsg="הקושיה הוחזרה לשאלות הרגילות.";
+          }catch(err){showToast(err?.message||"הפעולה לא הצליחה.");}
+        }));
+      }
+    }else if(st.signedIn&&!isPending&&!isOpenTzarich(e)){
+      mainActs.append(button("בקשה ל״צריך עיון״","tzarich-move-btn",async ()=>{
         try{
-          await CloudService.moveEntryToTzarich(e.id);
-          loopToastMsg="הקושיה הועברה ללשונית ״צריך עיון״.";
-        }catch(err){showToast(err?.message||"הפעולה לא הצליחה.");}
+          const res=await CloudService.submitActionRequest({type:"tzarich",itemType:"entry",item:e});
+          showToast(res?.alreadyPending
+            ? "בקשה להעברת קושיה זו ל״צריך עיון״ כבר ממתינה לאישור מנהל."
+            : "הבקשה להעברה ל״צריך עיון״ נשלחה לאישור מנהל בית המדרש.");
+        }catch(err){showToast(err?.message||"שליחת הבקשה לא הצליחה.");}
       }));
     }
 
@@ -6193,6 +6310,7 @@ function renderChidushimTab(panel){
       const canEditReply=st.signedIn&&(r.authorUid===st.user?.uid||st.isAdmin);
       if(canEditReply){
         rTools.append(button("עריכה","text-btn",()=>editNote("editReply",r)));
+        rTools.append(button("מחיקה","quiet-delete-btn",()=>handleDeleteItemAction("reply",r)));
       }
       rTools.append(button("דיווח","quiet-report-btn",()=>openReportDialog("תגובה ("+refName(active)+")",{type:"reply",entryId:e.id,replyId:r.id})));
       rFoot.append(rTools);
@@ -6210,6 +6328,8 @@ function renderChidushimTab(panel){
     if(canEdit){
       if(mainActs.childNodes.length)mainActs.append(document.createTextNode("·"));
       mainActs.append(button("עריכה","text-btn",()=>editNote("edit",e)));
+      mainActs.append(document.createTextNode("·"));
+      mainActs.append(button("מחיקה","quiet-delete-btn",()=>handleDeleteItemAction("entry",e)));
     }
     const quietActs=node("div","entry-actions-quiet");
     quietActs.append(
@@ -7205,7 +7325,7 @@ if(typeof CloudService!=="undefined"){
   CloudService.onPendingChange(data=>{
     pendingModData=data;
     renderAuthBar();
-    if($("adminDialog")?.open&&(adminActiveTab==="names"||(adminActiveTab==="pending"&&adminModSubTab==="pending"))){
+    if($("adminDialog")?.open&&(adminActiveTab==="names"||adminActiveTab==="requests"||(adminActiveTab==="pending"&&adminModSubTab==="pending"))){
       renderAdminDialogContent();
     }
   });

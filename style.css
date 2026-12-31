@@ -2220,6 +2220,39 @@ button:disabled {
   color: var(--primary);
 }
 
+.admin-req-excerpt {
+  margin: 4px 0 8px;
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--ink);
+}
+
+.quiet-delete-btn {
+  border: 0;
+  background: transparent;
+  color: #9A3B3B;
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 2px 5px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.13s, color 0.13s;
+}
+
+.quiet-delete-btn:hover {
+  background: #F9EBEB;
+  color: #7A2323;
+}
+
+:root[data-theme="night"] .quiet-delete-btn {
+  color: #E89A9A;
+}
+
+:root[data-theme="night"] .quiet-delete-btn:hover {
+  background: #341E1E;
+  color: #F7BDBD;
+}
+
 :root[data-theme="night"] .collapsible-subject,
 :root[data-theme="night"] .admin-card-subject,
 :root[data-theme="night"] .editor-subject-wrap > span {
