@@ -17,6 +17,8 @@ const CloudService = (() => {
   let profileUnsub = null;
   let progressUnsub = null;
   let privateNotesUnsub = null;
+  let myEntriesUnsub = null;
+  let myRepliesUnsub = null;
   let notifUnsub = null;
   let chatsUnsub = null;
   let activeChatMessagesUnsub = null;
@@ -31,6 +33,11 @@ const CloudService = (() => {
 
   let privateNotesMap = new Map();
   let privateNotesListeners = [];
+
+  let myOwnEntriesMap = new Map();
+  let myOwnRepliesMap = new Map();
+  let myWrittenByUnit = new Map();
+  let myActivityListeners = [];
 
   let notificationsList = [];
   let notifListeners = [];
@@ -279,6 +286,8 @@ const CloudService = (() => {
       if (profileUnsub) { profileUnsub(); profileUnsub = null; }
       if (progressUnsub) { progressUnsub(); progressUnsub = null; }
       if (privateNotesUnsub) { privateNotesUnsub(); privateNotesUnsub = null; }
+      if (myEntriesUnsub) { myEntriesUnsub(); myEntriesUnsub = null; }
+      if (myRepliesUnsub) { myRepliesUnsub(); myRepliesUnsub = null; }
       if (notifUnsub) { notifUnsub(); notifUnsub = null; }
       if (chatsUnsub) { chatsUnsub(); chatsUnsub = null; }
       if (activeChatMessagesUnsub) { activeChatMessagesUnsub(); activeChatMessagesUnsub = null; activeChatId = ""; }
@@ -287,10 +296,14 @@ const CloudService = (() => {
         currentProfile = null;
         studyProgress = { tanakh: {}, bavli: {}, yerushalmi: {}, mishnah: {} };
         privateNotesMap = new Map();
+        myOwnEntriesMap = new Map();
+        myOwnRepliesMap = new Map();
+        myWrittenByUnit = new Map();
         notificationsList = [];
         chatsList = [];
         notifyProgress();
         notifyPrivateNotes();
+        notifyMyActivity();
         notifyNotifs();
         notifyChats();
         stopModerationWatchers();
@@ -356,6 +369,31 @@ const CloudService = (() => {
           });
           privateNotesMap = next;
           notifyPrivateNotes();
+        }, () => {});
+
+      // Listen live to user's OWN written questions/answers/chiddushim for personal verse icons ONLY
+      myEntriesUnsub = db.collection("entries")
+        .where("authorUid", "==", fbUser.uid)
+        .onSnapshot(snap => {
+          const next = new Map();
+          snap.forEach(doc => {
+            const d = doc.data() || {};
+            if (d.status !== "rejected" && d.unitKey) next.set(doc.id, d);
+          });
+          myOwnEntriesMap = next;
+          rebuildMyWrittenByUnit();
+        }, () => {});
+
+      myRepliesUnsub = db.collection("replies")
+        .where("authorUid", "==", fbUser.uid)
+        .onSnapshot(snap => {
+          const next = new Map();
+          snap.forEach(doc => {
+            const d = doc.data() || {};
+            if (d.status !== "rejected" && d.unitKey) next.set(doc.id, d);
+          });
+          myOwnRepliesMap = next;
+          rebuildMyWrittenByUnit();
         }, () => {});
 
       // Listen live to own Notifications (notifications where recipientUid == uid)
@@ -1670,6 +1708,42 @@ const CloudService = (() => {
     return String(sourceKey || "").replace(/[\/\\#?]/g, "_").trim();
   }
 
+  function notifyMyActivity() {
+    for (const fn of myActivityListeners) {
+      try { fn(myWrittenByUnit); } catch {}
+    }
+  }
+
+  function rebuildMyWrittenByUnit() {
+    const next = new Map();
+    const bump = (unitKey, field) => {
+      if (!unitKey) return;
+      let rec = next.get(unitKey);
+      if (!rec) { rec = { hasQA: false, hasChidush: false, qaCount: 0, chidushCount: 0 }; next.set(unitKey, rec); }
+      if (field === "qa") { rec.hasQA = true; rec.qaCount++; }
+      else { rec.hasChidush = true; rec.chidushCount++; }
+    };
+    for (const e of myOwnEntriesMap.values()) {
+      bump(e.unitKey, e.kind === "h" ? "chidush" : "qa");
+    }
+    for (const r of myOwnRepliesMap.values()) {
+      bump(r.unitKey, r.parentKind === "h" ? "chidush" : "qa");
+    }
+    myWrittenByUnit = next;
+    notifyMyActivity();
+  }
+
+  function onMyActivityChange(fn) {
+    myActivityListeners.push(fn);
+    try { fn(myWrittenByUnit); } catch {}
+    return () => { myActivityListeners = myActivityListeners.filter(f => f !== fn); };
+  }
+
+  function getMyActivityForUnit(unitKey) {
+    if (!unitKey) return { hasQA: false, hasChidush: false, qaCount: 0, chidushCount: 0 };
+    return myWrittenByUnit.get(unitKey) || { hasQA: false, hasChidush: false, qaCount: 0, chidushCount: 0 };
+  }
+
   function notifyPrivateNotes() {
     for (const fn of privateNotesListeners) {
       try { fn(privateNotesMap); } catch {}
@@ -2018,6 +2092,8 @@ const CloudService = (() => {
     onPendingChange,
     onProgressChange,
     onPrivateNotesChange,
+    onMyActivityChange,
+    getMyActivityForUnit,
     getPrivateNotesForSource,
     getAllPrivateNotes,
     getPrivateNote,

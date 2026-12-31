@@ -7558,6 +7558,460 @@ dialog.chat-dialog[open] {
   }
 }
 
+/* ===================================================
+   SET 4: TAB ACTIVITY DOT, PERSONAL VERSE MARKS,
+   MOBILE-ONLY BOTTOM BAR/DRAWER & PARASHOT/PERAKIM NAV
+   =================================================== */
+
+/* 1. Unseen Activity Indicator Dot (שקלא וטריא & חידושים ומאמרים בלבד — בלי מספר) */
+.tab {
+  position: relative;
+}
+
+.tab-activity-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--gold);
+  margin-right: 6px;
+  vertical-align: middle;
+  box-shadow: 0 0 0 2px rgba(180, 138, 62, 0.22);
+  flex-shrink: 0;
+}
+
+/* 2. Personal Activity Icons Next to Verse (ONLY signed-in user's own activity) */
+.verse-personal-marks {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 5px;
+  vertical-align: -2px;
+}
+
+.verse-personal-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 21px;
+  height: 21px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+  transition: background 0.13s, transform 0.13s;
+}
+
+.verse-personal-mark svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.verse-personal-mark:hover {
+  background: var(--soft);
+  transform: translateY(-1px);
+}
+
+.verse-personal-mark.mark-note {
+  color: #5A7596;
+}
+
+.verse-personal-mark.mark-qa {
+  color: #3B82A6;
+}
+
+.verse-personal-mark.mark-chidush {
+  color: #A97A2E;
+}
+
+:root[data-theme="night"] .verse-personal-mark.mark-note {
+  color: #9BB4D0;
+}
+
+:root[data-theme="night"] .verse-personal-mark.mark-qa {
+  color: #7CC0E2;
+}
+
+:root[data-theme="night"] .verse-personal-mark.mark-chidush {
+  color: #DFBC72;
+}
+
+/* 3. Mobile-ONLY Clean Source View + Fixed Bottom Bar + Slide-Up Drawer */
+@media (min-width: 768px) {
+  .mobile-study-bar,
+  .mobile-sheet-backdrop {
+    display: none !important;
+  }
+}
+
+@media (max-width: 767px) {
+  body.mobile-sheet-open {
+    overflow: hidden;
+  }
+
+  .reader-wrap {
+    padding-bottom: 84px;
+  }
+
+  .mobile-study-bar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 140;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    background: var(--white);
+    border-top: 1px solid var(--line-strong);
+    box-shadow: 0 -6px 20px rgba(21, 43, 71, 0.12);
+    padding: 4px 6px calc(4px + env(safe-area-inset-bottom, 0px));
+    gap: 4px;
+  }
+
+  .mobile-bar-btn {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    min-height: 44px;
+    padding: 6px 4px;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 700;
+    white-space: nowrap;
+    transition: background 0.14s, color 0.14s;
+  }
+
+  .mobile-bar-btn.is-active {
+    background: var(--soft);
+    color: var(--primary);
+  }
+
+  .mobile-bar-btn .tab-activity-dot {
+    margin-right: 2px;
+  }
+
+  .mobile-sheet-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 130;
+    background: rgba(15, 23, 42, 0.44);
+    backdrop-filter: blur(2px);
+  }
+
+  .study-panel.mobile-study-drawer {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: calc(52px + env(safe-area-inset-bottom, 0px));
+    z-index: 135;
+    max-height: calc(82dvh - 52px);
+    margin: 0;
+    border-radius: 18px 18px 0 0;
+    border: 1px solid var(--line-strong);
+    border-bottom: 0;
+    box-shadow: 0 -14px 36px rgba(15, 23, 42, 0.25);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 8px 14px 20px;
+    background: var(--white);
+    animation: mobileDrawerUp 0.2s ease-out;
+  }
+
+  @keyframes mobileDrawerUp {
+    from {
+      transform: translateY(28px);
+      opacity: 0.7;
+    }
+    to {
+      transform: translateY(0);
+      opacity: 1;
+    }
+  }
+
+  .mobile-drawer-handle {
+    width: 38px;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--line-strong);
+    margin: 2px auto 10px;
+  }
+
+  .mobile-drawer-close {
+    padding: 5px 11px;
+    font-size: 13px;
+    font-weight: 700;
+  }
+
+  :root[data-theme="night"] .mobile-study-bar,
+  :root[data-theme="night"] .study-panel.mobile-study-drawer {
+    background: #1E1A16;
+    border-color: var(--line-strong);
+  }
+
+  :root[data-theme="night"] .mobile-bar-btn.is-active {
+    background: #2C251D;
+    color: var(--gold-light);
+  }
+}
+
+/* 4. Torah Parashiyot & Bavli Perakim Navigation */
+.torah-nav-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.torah-nav-head h2 {
+  margin: 0;
+}
+
+.nav-mode-toggle {
+  display: inline-flex;
+  align-items: center;
+  background: var(--soft);
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  padding: 3px;
+  gap: 3px;
+}
+
+.picker-mode-toggle {
+  margin-bottom: 14px;
+}
+
+.nav-mode-btn {
+  padding: 6px 13px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s;
+}
+
+.nav-mode-btn:hover {
+  color: var(--primary);
+}
+
+.nav-mode-btn.active {
+  background: var(--primary);
+  color: #FFFFFF;
+}
+
+.parasha-books-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.parasha-book-block {
+  background: var(--white);
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  padding: 13px 15px;
+}
+
+.parasha-book-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding-bottom: 7px;
+  border-bottom: 1px solid var(--line);
+}
+
+.parasha-book-title {
+  font-family: var(--font-verse);
+  font-size: 19px;
+  font-weight: 700;
+  color: var(--primary);
+  text-decoration: none;
+}
+
+.parasha-book-title:hover {
+  color: var(--gold);
+}
+
+.parasha-chips-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(126px, 1fr));
+  gap: 8px;
+}
+
+.parasha-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  text-decoration: none;
+  transition: border-color 0.13s, background 0.13s, transform 0.13s;
+}
+
+.parasha-chip:hover {
+  background: var(--soft);
+  border-color: var(--primary);
+  transform: translateY(-1px);
+}
+
+.parasha-chip strong {
+  font-size: 14px;
+  color: var(--primary);
+}
+
+.parasha-chip span {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.picker-parasha-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(145px, 1fr));
+  gap: 8px;
+}
+
+.picker-parasha-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  text-decoration: none;
+  transition: border-color 0.13s, background 0.13s;
+}
+
+.picker-parasha-card:hover {
+  background: var(--soft);
+  border-color: var(--primary);
+}
+
+.picker-parasha-card.active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #FFFFFF;
+}
+
+.picker-parasha-card strong {
+  font-size: 14.5px;
+}
+
+.picker-parasha-card span {
+  font-size: 11.5px;
+  opacity: 0.82;
+}
+
+/* Bavli Perakim Grouped Accordion */
+.bavli-perakim-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bavli-perek-group {
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--paper);
+  overflow: hidden;
+}
+
+.bavli-perek-group.is-current {
+  border-color: var(--primary);
+}
+
+.bavli-perek-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.bavli-perek-summary::-webkit-details-marker {
+  display: none;
+}
+
+.bavli-perek-title-side {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.bavli-perek-title-side strong {
+  font-size: 14.5px;
+  color: var(--primary);
+}
+
+.bavli-perek-range {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.bavli-perek-start-link {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--primary);
+  text-decoration: none;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: var(--white);
+  border: 1px solid var(--line-strong);
+  white-space: nowrap;
+}
+
+.bavli-perek-start-link:hover {
+  background: var(--primary);
+  color: #FFFFFF;
+  border-color: var(--primary);
+}
+
+.bavli-perek-dapim {
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--white);
+}
+
+:root[data-theme="night"] .parasha-book-title,
+:root[data-theme="night"] .parasha-chip strong,
+:root[data-theme="night"] .bavli-perek-title-side strong,
+:root[data-theme="night"] .bavli-perek-start-link {
+  color: var(--gold-light);
+}
+
+:root[data-theme="night"] .nav-mode-btn.active,
+:root[data-theme="night"] .picker-parasha-card.active {
+  background: var(--gold);
+  border-color: var(--gold);
+  color: #191613;
+}
+
 @media print {
   .topbar,
   .hero-actions,

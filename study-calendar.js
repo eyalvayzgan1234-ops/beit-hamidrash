@@ -374,6 +374,222 @@ const StudyCalendar = (() => {
     });
   }
 
+  function isTorahBook(bookId) {
+    return Boolean(bookId && TORAH_BOOK_NAMES[bookId]);
+  }
+
+  function getParashotForBook(bookId) {
+    if (!bookId) return [];
+    return getAllParashot().filter(p => p.bookId === bookId);
+  }
+
+  /* ---------- Bavli Tractate Chapters (Perakim) with Built-in Instant Data + Cached Sefaria Sync ---------- */
+  const PERAKIM_CACHE_KEY = "bm-bavli-perakim-v1";
+  const BAVLI_PERAKIM_BUILTIN = {
+    Berakhot: [
+      { num: 1, name: "מאימתי", start: "2a", end: "13a" },
+      { num: 2, name: "היה קורא", start: "13a", end: "17b" },
+      { num: 3, name: "מי שמתו", start: "17b", end: "26a" },
+      { num: 4, name: "תפילת השחר", start: "26a", end: "30b" },
+      { num: 5, name: "אין עומדין", start: "30b", end: "35a" },
+      { num: 6, name: "כיצד מברכין", start: "35a", end: "45a" },
+      { num: 7, name: "שלשה שאכלו", start: "45a", end: "51b" },
+      { num: 8, name: "אלו דברים", start: "51b", end: "54a" },
+      { num: 9, name: "הרואה", start: "54a", end: "64a" }
+    ],
+    Shabbat: [
+      { num: 1, name: "יציאות השבת", start: "2a", end: "20b" },
+      { num: 2, name: "במה מדליקין", start: "20b", end: "36b" },
+      { num: 3, name: "כירה", start: "36b", end: "47b" },
+      { num: 4, name: "במה טומנין", start: "47b", end: "51b" },
+      { num: 5, name: "במה בהמה", start: "51b", end: "57a" },
+      { num: 6, name: "במה אשה", start: "57a", end: "67b" },
+      { num: 7, name: "כלל גדול", start: "67b", end: "76b" },
+      { num: 8, name: "המוציא יין", start: "76b", end: "82a" },
+      { num: 9, name: "אמר רבי עקיבא", start: "82a", end: "90b" },
+      { num: 10, name: "המצניע", start: "90b", end: "96a" },
+      { num: 11, name: "הזורק", start: "96a", end: "102b" },
+      { num: 12, name: "הבונה", start: "102b", end: "105a" },
+      { num: 13, name: "האורג", start: "105a", end: "107a" },
+      { num: 14, name: "שמונה שרצים", start: "107a", end: "111b" },
+      { num: 15, name: "אלו קשרים", start: "111b", end: "115a" },
+      { num: 16, name: "כל כתבי", start: "115a", end: "122b" },
+      { num: 17, name: "כל הכלים", start: "122b", end: "126b" },
+      { num: 18, name: "מפנין", start: "126b", end: "130a" },
+      { num: 19, name: "רבי אליעזר דמילה", start: "130a", end: "137b" },
+      { num: 20, name: "תולין", start: "137b", end: "141a" },
+      { num: 21, name: "נוטל", start: "141a", end: "143a" },
+      { num: 22, name: "חבית", start: "143a", end: "148a" },
+      { num: 23, name: "שואל", start: "148a", end: "153a" },
+      { num: 24, name: "מי שהחשיך", start: "153a", end: "157b" }
+    ],
+    Ketubot: [
+      { num: 1, name: "בתולה נישאת", start: "2a", end: "15b" },
+      { num: 2, name: "האשה שנתארמלה", start: "15b", end: "29a" },
+      { num: 3, name: "אלו נערות", start: "29a", end: "41b" },
+      { num: 4, name: "נערה שנתפתתה", start: "41b", end: "54b" },
+      { num: 5, name: "אף על פי", start: "54b", end: "65b" },
+      { num: 6, name: "מציאת האשה", start: "65b", end: "70a" },
+      { num: 7, name: "המדיר", start: "70a", end: "78a" },
+      { num: 8, name: "האשה שנפלו", start: "78a", end: "83a" },
+      { num: 9, name: "הכותב לאשתו", start: "83a", end: "90a" },
+      { num: 10, name: "מי שהיה נשוי", start: "90a", end: "95b" },
+      { num: 11, name: "אלמנה ניזונת", start: "95b", end: "101b" },
+      { num: 12, name: "הנושא את האשה", start: "101b", end: "104b" },
+      { num: 13, name: "שני דייני גזירות", start: "104b", end: "112b" }
+    ],
+    Kiddushin: [
+      { num: 1, name: "האשה נקנית", start: "2a", end: "41a" },
+      { num: 2, name: "האיש מקדש", start: "41a", end: "58b" },
+      { num: 3, name: "האומר", start: "58b", end: "69a" },
+      { num: 4, name: "עשרה יוחסין", start: "69a", end: "82b" }
+    ],
+    "Bava Kamma": [
+      { num: 1, name: "ארבעה אבות", start: "2a", end: "17a" },
+      { num: 2, name: "כיצד הרגל", start: "17a", end: "27a" },
+      { num: 3, name: "המניח", start: "27a", end: "36b" },
+      { num: 4, name: "שור שנגח ד׳ וה׳", start: "36b", end: "46a" },
+      { num: 5, name: "שור שנגח את הפרה", start: "46a", end: "55b" },
+      { num: 6, name: "הכונס", start: "55b", end: "62b" },
+      { num: 7, name: "מרובה", start: "62b", end: "83b" },
+      { num: 8, name: "החובל", start: "83b", end: "93b" },
+      { num: 9, name: "הגוזל עצים", start: "93b", end: "111b" },
+      { num: 10, name: "הגוזל בתרא", start: "111b", end: "119b" }
+    ],
+    "Bava Metzia": [
+      { num: 1, name: "שנים אוחזין", start: "2a", end: "21a" },
+      { num: 2, name: "אלו מציאות", start: "21a", end: "33b" },
+      { num: 3, name: "המפקיד", start: "33b", end: "44a" },
+      { num: 4, name: "הזהב", start: "44a", end: "60b" },
+      { num: 5, name: "איזהו נשך", start: "60b", end: "75b" },
+      { num: 6, name: "השוכר את האומנין", start: "75b", end: "83a" },
+      { num: 7, name: "השוכר את הפועלים", start: "83a", end: "94a" },
+      { num: 8, name: "השואל", start: "94a", end: "103a" },
+      { num: 9, name: "המקבל", start: "103a", end: "116b" },
+      { num: 10, name: "הבית והעליה", start: "116b", end: "119a" }
+    ],
+    "Bava Batra": [
+      { num: 1, name: "השותפין", start: "2a", end: "17a" },
+      { num: 2, name: "לא יחפור", start: "17a", end: "28a" },
+      { num: 3, name: "חזקת הבתים", start: "28a", end: "61a" },
+      { num: 4, name: "המוכר את הבית", start: "61a", end: "73a" },
+      { num: 5, name: "המוכר את הספינה", start: "73a", end: "92a" },
+      { num: 6, name: "המוכר פירות", start: "92a", end: "102b" },
+      { num: 7, name: "בית כור", start: "102b", end: "108a" },
+      { num: 8, name: "יש נוחלין", start: "108a", end: "139b" },
+      { num: 9, name: "מי שמת", start: "139b", end: "160a" },
+      { num: 10, name: "גט פשוט", start: "160a", end: "176b" }
+    ],
+    Sanhedrin: [
+      { num: 1, name: "דיני ממונות", start: "2a", end: "18a" },
+      { num: 2, name: "כהן גדול", start: "18a", end: "23a" },
+      { num: 3, name: "זה בורר", start: "23a", end: "32a" },
+      { num: 4, name: "אחד דיני ממונות", start: "32a", end: "40a" },
+      { num: 5, name: "היו בודקין", start: "40a", end: "42b" },
+      { num: 6, name: "נגמר הדין", start: "42b", end: "49b" },
+      { num: 7, name: "ארבע מיתות", start: "49b", end: "68b" },
+      { num: 8, name: "בן סורר ומורה", start: "68b", end: "76b" },
+      { num: 9, name: "הנשרפין", start: "76b", end: "84b" },
+      { num: 10, name: "אלו הן הנחנקין", start: "84b", end: "90a" },
+      { num: 11, name: "חלק", start: "90a", end: "113b" }
+    ]
+  };
+
+  function dafCodeToNum(code) {
+    const m = String(code || "").match(/^(\d+)([ab])?$/i);
+    return m ? Number(m[1]) : 0;
+  }
+
+  function dafCodeToChapterIndex(part, code) {
+    if (!part || !code) return 1;
+    const m = String(code).match(/^(\d+)([ab])?$/i);
+    if (!m) return 1;
+    const dafNum = Number(m[1]);
+    const side = (m[2] || "a").toLowerCase();
+    const dafHeb = typeof heb === "function" ? heb(dafNum) : String(dafNum);
+    const want = `דף ${dafHeb} ע״${side === "b" ? "ב" : "א"}`;
+    const labels = part.labels || [];
+    const idx = labels.indexOf(want);
+    if (idx !== -1) return idx + 1;
+    const alt = labels.indexOf(`דף ${dafHeb} ע״${side === "b" ? "א" : "ב"}`);
+    if (alt !== -1) return alt + 1;
+    return findBavliChapterForDaf(part.id, dafNum);
+  }
+
+  function hydratePerakimForPart(part, rawList) {
+    if (!part || !Array.isArray(rawList)) return [];
+    const labels = part.labels || [];
+    const maxCh = labels.length || part.chapters?.length || 1;
+    return rawList.map((p, idx) => {
+      const startCh = Math.max(1, Math.min(maxCh, dafCodeToChapterIndex(part, p.start)));
+      const endCh = Math.max(startCh, Math.min(maxCh, dafCodeToChapterIndex(part, p.end || p.start)));
+      const startDaf = dafCodeToNum(p.start) || getDafNumberFromBavliChapter(part, startCh);
+      const endDaf = dafCodeToNum(p.end) || getDafNumberFromBavliChapter(part, endCh);
+      const hebNum = typeof heb === "function" ? heb(p.num || (idx + 1)) : String(p.num || (idx + 1));
+      const dafRange = typeof heb === "function"
+        ? (startDaf === endDaf ? ("דף " + heb(startDaf)) : ("דפים " + heb(startDaf) + "–" + heb(endDaf)))
+        : (startDaf + "-" + endDaf);
+      return {
+        num: p.num || (idx + 1),
+        hebNum,
+        name: p.name || ("פרק " + hebNum),
+        startCh,
+        endCh,
+        startDaf,
+        endDaf,
+        dafRange
+      };
+    });
+  }
+
+  function readPerakimCache() {
+    try { return JSON.parse(localStorage.getItem(PERAKIM_CACHE_KEY) || "{}") || {}; }
+    catch { return {}; }
+  }
+
+  function writePerakimCache(cache) {
+    try { localStorage.setItem(PERAKIM_CACHE_KEY, JSON.stringify(cache)); } catch {}
+  }
+
+  async function fetchBavliPerakim(part) {
+    if (!part || part.kind !== "bavli") return [];
+    if (BAVLI_PERAKIM_BUILTIN[part.id]) {
+      return hydratePerakimForPart(part, BAVLI_PERAKIM_BUILTIN[part.id]);
+    }
+    const cache = readPerakimCache();
+    if (Array.isArray(cache[part.id]) && cache[part.id].length) {
+      return hydratePerakimForPart(part, cache[part.id]);
+    }
+    try {
+      const slug = String(part.id).replace(/\s+/g, "_");
+      const res = await fetch("https://www.sefaria.org/api/v2/index/" + encodeURIComponent(slug), {
+        headers: { "Accept": "application/json" }
+      });
+      if (!res.ok) return [];
+      const data = await res.json();
+      const nodes = data?.alts?.Chapters?.nodes || [];
+      const parsed = [];
+      nodes.forEach((n, idx) => {
+        const heTitle = String(n.heTitle || (n.titles || []).find(t => t.lang === "he")?.text || "").trim();
+        const wholeRef = String(n.wholeRef || "");
+        const m = wholeRef.match(/(\d+[ab])(?:\s*-\s*(\d+[ab]))?/i);
+        if (!m) return;
+        parsed.push({
+          num: idx + 1,
+          name: heTitle || ("פרק " + (idx + 1)),
+          start: m[1].toLowerCase(),
+          end: (m[2] || m[1]).toLowerCase()
+        });
+      });
+      if (parsed.length) {
+        cache[part.id] = parsed;
+        writePerakimCache(cache);
+        return hydratePerakimForPart(part, parsed);
+      }
+    } catch {}
+    return [];
+  }
+
   return {
     getScheduleSync,
     syncWithSefaria,
@@ -381,6 +597,9 @@ const StudyCalendar = (() => {
     getDafNumberFromBavliChapter,
     getUniqueDafNumbersForBavli,
     findBavliChapterForDaf,
-    getAllParashot
+    isTorahBook,
+    getAllParashot,
+    getParashotForBook,
+    fetchBavliPerakim
   };
 })();

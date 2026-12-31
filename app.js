@@ -811,17 +811,88 @@ function crumb(items){
   const c=node("nav","crumb");c.setAttribute("aria-label","ניווט");
   items.forEach(([label,href],i)=>{if(i)c.append(node("span","","/"));c.append(href?link(label,href):node("span","",label));});return c;
 }
+let torahNavMode="parashot";
+let bavliNavMode="dapim";
+
 function collection(){
   const wrap=node("div","wrap");wrap.append(crumb([["דף הבית","#home"],["תנ״ך"]]),node("h1","page-title","תנ״ך"),node("p","sub","תורה, נביאים וכתובים · כ״ד ספרים"));
   for(const g of TANAKH){
-    const section=node("section","book-group");section.append(node("h2","",g.group));
-    const grid=node("div","book-grid");
-    for(const b of g.books){
-      const a=link("",readUrl(b.parts[0].id,1,1),"book-card");
-      const count=b.parts.reduce((n,p)=>n+p.chapters.length,0);
-      a.append(node("strong","",b.name),node("small","",count+" פרקים"));grid.append(a);
+    const section=node("section","book-group");
+    if(g.group==="תורה"&&typeof StudyCalendar!=="undefined"){
+      const headRow=node("div","torah-nav-head");
+      headRow.append(node("h2","",g.group));
+      const toggleBar=node("div","nav-mode-toggle");
+      toggleBar.setAttribute("role","tablist");
+      toggleBar.setAttribute("aria-label","אופן ניווט בתורה");
+      const contentSlot=node("div");
+
+      const paintTorah=()=>{
+        contentSlot.replaceChildren();
+        toggleBar.querySelectorAll("button").forEach(b=>{
+          const act=b.dataset.mode===torahNavMode;
+          b.classList.toggle("active",act);
+          b.setAttribute("aria-selected",String(act));
+        });
+        if(torahNavMode==="parashot"){
+          const booksWrap=node("div","parasha-books-list");
+          for(const b of g.books){
+            const part=b.parts[0];
+            const parashot=StudyCalendar.getParashotForBook(part.id);
+            const card=node("div","parasha-book-block");
+            const bHead=node("div","parasha-book-head");
+            bHead.append(
+              link(b.name,readUrl(part.id,1,1),"parasha-book-title"),
+              node("span","meta",parashot.length+" פרשיות")
+            );
+            const chips=node("div","parasha-chips-grid");
+            for(const p of parashot){
+              const a=link("",readUrl(p.bookId,p.chapter,p.verse),"parasha-chip");
+              a.append(
+                node("strong","",p.name),
+                node("span","",heb(p.chapter)+", "+heb(p.verse))
+              );
+              a.title="פרשת "+p.name+" — פתיחה מפרק "+heb(p.chapter)+" פסוק "+heb(p.verse);
+              chips.append(a);
+            }
+            card.append(bHead,chips);
+            booksWrap.append(card);
+          }
+          contentSlot.append(booksWrap);
+        }else{
+          const grid=node("div","book-grid");
+          for(const b of g.books){
+            const a=link("",readUrl(b.parts[0].id,1,1),"book-card");
+            const count=b.parts.reduce((n,p)=>n+p.chapters.length,0);
+            a.append(node("strong","",b.name),node("small","",count+" פרקים"));grid.append(a);
+          }
+          contentSlot.append(grid);
+        }
+      };
+
+      for(const [mId,mLbl] of [["parashot","לפי פרשיות"],["chapters","לפי פרקים"]]){
+        const tb=button(mLbl,"nav-mode-btn"+(torahNavMode===mId?" active":""),()=>{
+          torahNavMode=mId;
+          paintTorah();
+        });
+        tb.dataset.mode=mId;
+        tb.setAttribute("role","tab");
+        tb.setAttribute("aria-selected",String(torahNavMode===mId));
+        toggleBar.append(tb);
+      }
+      headRow.append(toggleBar);
+      section.append(headRow,contentSlot);
+      paintTorah();
+    }else{
+      section.append(node("h2","",g.group));
+      const grid=node("div","book-grid");
+      for(const b of g.books){
+        const a=link("",readUrl(b.parts[0].id,1,1),"book-card");
+        const count=b.parts.reduce((n,p)=>n+p.chapters.length,0);
+        a.append(node("strong","",b.name),node("small","",count+" פרקים"));grid.append(a);
+      }
+      section.append(grid);
     }
-    section.append(grid);wrap.append(section);
+    wrap.append(section);
   }
   return wrap;
 }
@@ -2490,9 +2561,141 @@ function refName(info){
   return info.part.name+" · "+chapterName(info)+(info.verse?(coord?" · הלכה "+heb(coord[0]+1)+" · קטע "+heb(coord[1]+1):" · "+unitName(info)+" "+heb(info.verse)):"");
 }
 function chapterPicker(info){
+  const isChumash=!info.part.kind&&!info.book.sample&&typeof StudyCalendar!=="undefined"&&StudyCalendar.isTorahBook(info.part.id);
+  const isBavli=info.part.kind==="bavli"&&!info.book.sample&&typeof StudyCalendar!=="undefined";
+
+  if(isChumash){
+    const wrap=node("div","picker-nav-wrap");
+    const toggleBar=node("div","nav-mode-toggle picker-mode-toggle");
+    toggleBar.setAttribute("role","tablist");
+    const bodySlot=node("div");
+
+    const parashot=StudyCalendar.getParashotForBook(info.part.id);
+    const activeParashaKey=(()=>{
+      let hit="";
+      for(const p of parashot){
+        if(info.chapter>p.chapter||(info.chapter===p.chapter&&(info.verse||1)>=p.verse)){
+          hit=p.key;
+        }
+      }
+      return hit;
+    })();
+
+    const paintChumashPicker=()=>{
+      bodySlot.replaceChildren();
+      toggleBar.querySelectorAll("button").forEach(b=>{
+        const act=b.dataset.mode===torahNavMode;
+        b.classList.toggle("active",act);
+        b.setAttribute("aria-selected",String(act));
+      });
+      if(torahNavMode==="parashot"){
+        const list=node("div","picker-parasha-grid");
+        for(const p of parashot){
+          const a=link("",readUrl(p.bookId,p.chapter,p.verse),"picker-parasha-card"+(p.key===activeParashaKey?" active":""));
+          a.append(
+            node("strong","",p.name),
+            node("span","","מתחיל בפרק "+heb(p.chapter)+", פסוק "+heb(p.verse))
+          );
+          list.append(a);
+        }
+        bodySlot.append(list);
+      }else{
+        const grid=node("div","picker-grid");
+        info.part.chapters.forEach((_,i)=>grid.append(link(heb(i+1),readUrl(info.part.id,i+1,1),i+1===info.chapter?"active":"")));
+        bodySlot.append(grid);
+      }
+    };
+
+    for(const [mId,mLbl] of [["parashot","לפי פרשיות"],["chapters","לפי פרקים"]]){
+      const tb=button(mLbl,"nav-mode-btn"+(torahNavMode===mId?" active":""),()=>{
+        torahNavMode=mId;
+        paintChumashPicker();
+      });
+      tb.dataset.mode=mId;
+      tb.setAttribute("role","tab");
+      tb.setAttribute("aria-selected",String(torahNavMode===mId));
+      toggleBar.append(tb);
+    }
+    wrap.append(toggleBar,bodySlot);
+    paintChumashPicker();
+    openPicker("פרשיות ופרקים · "+info.part.name,wrap);
+    return;
+  }
+
+  if(isBavli){
+    const wrap=node("div","picker-nav-wrap");
+    const toggleBar=node("div","nav-mode-toggle picker-mode-toggle");
+    toggleBar.setAttribute("role","tablist");
+    const bodySlot=node("div");
+
+    const paintBavliPicker=async ()=>{
+      bodySlot.replaceChildren();
+      toggleBar.querySelectorAll("button").forEach(b=>{
+        const act=b.dataset.mode===bavliNavMode;
+        b.classList.toggle("active",act);
+        b.setAttribute("aria-selected",String(act));
+      });
+      if(bavliNavMode==="dapim"){
+        const grid=node("div","picker-grid");
+        info.part.chapters.forEach((_,i)=>grid.append(link(info.part.labels[i].replace("דף ",""),readUrl(info.part.id,i+1,1),i+1===info.chapter?"active":"")));
+        bodySlot.append(grid);
+        return;
+      }
+
+      bodySlot.append(node("p","empty","טוען את פרקי המסכת…"));
+      const perakim=await StudyCalendar.fetchBavliPerakim(info.part);
+      if(bavliNavMode!=="perakim")return;
+      bodySlot.replaceChildren();
+      if(!perakim.length){
+        bodySlot.append(node("p","empty","חלוקה לפרקים אינה זמינה כרגע למסכת זו — ניתן לבחור לפי דפים."));
+        return;
+      }
+      const pList=node("div","bavli-perakim-list");
+      for(const pk of perakim){
+        const containsCurrent=(info.chapter>=pk.startCh&&info.chapter<=pk.endCh);
+        const det=node("details","bavli-perek-group"+(containsCurrent?" is-current":""));
+        if(containsCurrent)det.open=true;
+        const sum=node("summary","bavli-perek-summary");
+        const titleSide=node("span","bavli-perek-title-side");
+        titleSide.append(
+          node("strong","","פרק "+pk.hebNum+" – "+pk.name),
+          node("span","bavli-perek-range","("+pk.dafRange+")")
+        );
+        const startJump=link("לתחילת הפרק ←",readUrl(info.part.id,pk.startCh,1),"bavli-perek-start-link");
+        startJump.addEventListener("click",ev=>ev.stopPropagation());
+        sum.append(titleSide,startJump);
+        det.append(sum);
+
+        const dGrid=node("div","picker-grid bavli-perek-dapim");
+        for(let ch=pk.startCh;ch<=pk.endCh;ch++){
+          const lbl=(info.part.labels?.[ch-1]||"").replace("דף ","")||heb(ch);
+          dGrid.append(link(lbl,readUrl(info.part.id,ch,1),ch===info.chapter?"active":""));
+        }
+        det.append(dGrid);
+        pList.append(det);
+      }
+      bodySlot.append(pList);
+    };
+
+    for(const [mId,mLbl] of [["dapim","לפי דפים"],["perakim","לפי פרקים"]]){
+      const tb=button(mLbl,"nav-mode-btn"+(bavliNavMode===mId?" active":""),()=>{
+        bavliNavMode=mId;
+        paintBavliPicker();
+      });
+      tb.dataset.mode=mId;
+      tb.setAttribute("role","tab");
+      tb.setAttribute("aria-selected",String(bavliNavMode===mId));
+      toggleBar.append(tb);
+    }
+    wrap.append(toggleBar,bodySlot);
+    paintBavliPicker();
+    openPicker("דפים ופרקים · "+info.part.name,wrap);
+    return;
+  }
+
   const grid=node("div","picker-grid");
   info.part.chapters.forEach((_,i)=>grid.append(link(info.part.kind==="bavli"?info.part.labels[i].replace("דף ",""):heb(i+1),readUrl(info.part.id,i+1,1),i+1===info.chapter?"active":"")));
-  openPicker((info.part.kind==="bavli"?"בחירת דף":"בחירת פרק")+" · "+info.part.name,grid);
+  openPicker("בחירת פרק · "+info.part.name,grid);
 }
 
 function enterFocusForVerse(verseNum){
@@ -2515,8 +2718,88 @@ function exitFocusMode(){
 
 const checkMarkSvg='<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.2 8.4 6.6 11.8 13 4.8"/></svg>';
 const notePenSvg='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+const myQaSvg='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5c-1.4 0-2.7-.3-3.8-.9L3 20.5l1.4-4.5A8.5 8.5 0 1 1 21 11.5Z"/><path d="M9.5 9.2a2.5 2.5 0 0 1 4.8.8c0 1.5-2.3 2-2.3 3.2"/><circle cx="12" cy="16" r="0.7" fill="currentColor"/></svg>';
+const myChidushSvg='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7c-2.2-1.5-4.8-2-7.5-1.5v12.5c2.7-.5 5.3 0 7.5 1.5 2.2-1.5 4.8-2 7.5-1.5V5.5C16.8 5 14.2 5.5 12 7Z"/><path d="M12 7v12.5"/></svg>';
 const moonIconSvg='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>';
 const sunIconSvg='<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4m11.4-11.4 1.4-1.4"/></svg>';
+
+function isMobileViewport(){
+  return typeof window!=="undefined"&&window.innerWidth<=767;
+}
+let mobileSheetOpen=false;
+
+/* ---------- Unseen Activity Indicator Dot (שקלא וטריא & חידושים בלבד — בלי מספר) ---------- */
+const TAB_SEEN_KEY="bm-tab-seen-v1";
+function readTabSeenMap(){
+  try{
+    const obj=JSON.parse(localStorage.getItem(TAB_SEEN_KEY)||"{}");
+    return obj&&typeof obj==="object"?obj:{};
+  }catch{return {};}
+}
+function writeTabSeenMap(map){
+  try{
+    const keys=Object.keys(map);
+    if(keys.length>400){
+      keys.sort((a,b)=>(map[a]||0)-(map[b]||0));
+      for(const k of keys.slice(0,keys.length-350))delete map[k];
+    }
+    localStorage.setItem(TAB_SEEN_KEY,JSON.stringify(map));
+  }catch{}
+}
+function tsToMsSafe(ts){
+  if(!ts)return 0;
+  if(typeof ts.toMillis==="function")return ts.toMillis();
+  if(typeof ts.seconds==="number")return ts.seconds*1000;
+  return Number(ts)||0;
+}
+function getTabLatestActivityMs(kind){
+  if(kind!=="q"&&kind!=="h")return 0;
+  let maxMs=0;
+  let found=false;
+  for(const e of cloudEntries){
+    if(e.kind!==kind)continue;
+    found=true;
+    maxMs=Math.max(maxMs,tsToMsSafe(e.createdAt),tsToMsSafe(e.updatedAt));
+    for(const r of (e.replies||[])){
+      maxMs=Math.max(maxMs,tsToMsSafe(r.createdAt),tsToMsSafe(r.updatedAt));
+    }
+  }
+  return found?(maxMs||1):0;
+}
+function hasUnseenTabActivity(unitKey,kind){
+  if((kind!=="q"&&kind!=="h")||!unitKey||!cloudLoaded||unitKey!==currentKey())return false;
+  const latest=getTabLatestActivityMs(kind);
+  if(!latest)return false;
+  const seen=readTabSeenMap()[unitKey+"|"+kind]||0;
+  return latest>seen;
+}
+function markTabActivitySeen(unitKey,kind){
+  if((kind!=="q"&&kind!=="h")||!unitKey)return;
+  const latest=getTabLatestActivityMs(kind);
+  const map=readTabSeenMap();
+  map[unitKey+"|"+kind]=Math.max(Date.now(),latest);
+  writeTabSeenMap(map);
+}
+function refreshTabActivityDots(){
+  const key=currentKey();
+  const isShowingPanel=Boolean(active?.view==="read"&&!readingMode&&(isMobileViewport()?mobileSheetOpen:(!panelClosed&&active?.verse)));
+  if(isShowingPanel&&key&&(panelTab==="q"||panelTab==="h")&&cloudLoaded){
+    markTabActivitySeen(key,panelTab);
+  }
+  for(const kind of ["q","h"]){
+    const showDot=hasUnseenTabActivity(key,kind);
+    document.querySelectorAll(`[data-activity-tab="${kind}"]`).forEach(btn=>{
+      let dot=btn.querySelector(".tab-activity-dot");
+      if(showDot&&!dot){
+        dot=node("span","tab-activity-dot","");
+        dot.setAttribute("aria-label","קיים תוכן חדש");
+        btn.append(dot);
+      }else if(!showDot&&dot){
+        dot.remove();
+      }
+    });
+  }
+}
 
 const THEME_KEY="bm-theme-v1";
 function getCurrentTheme(){
@@ -2540,33 +2823,73 @@ function toggleWarmNightTheme(){
   syncThemeButtons();
 }
 
+function buildPersonalMarksForVerse(partId,chapter,vNum){
+  const st=getAuth();
+  if(!st.signedIn||typeof CloudService==="undefined")return null;
+  const key=partId+":"+chapter+":"+vNum;
+  const hasNote=typeof CloudService.hasPrivateNote==="function"&&CloudService.hasPrivateNote(key);
+  const myAct=typeof CloudService.getMyActivityForUnit==="function"
+    ? CloudService.getMyActivityForUnit(key)
+    : {hasQA:false,hasChidush:false};
+
+  if(!hasNote&&!myAct.hasQA&&!myAct.hasChidush)return null;
+  const wrap=node("span","verse-personal-marks");
+
+  const makeMark=(cls,svg,tip,tabId,routeSlug)=>{
+    const btn=button("","verse-personal-mark "+cls,ev=>{
+      ev.preventDefault();
+      ev.stopPropagation();
+      if(readingMode)setReadingMode(false);
+      panelClosed=false;
+      panelTab=tabId;
+      if(isMobileViewport())mobileSheetOpen=true;
+      const target=readUrl(partId,chapter,vNum)+"/"+routeSlug;
+      if(location.hash===target){
+        if(active)active={...active,verse:vNum,hasExplicitVerse:true};
+        updatePanel();
+      }else{
+        location.hash=target;
+      }
+    });
+    btn.innerHTML=svg;
+    btn.title=tip;
+    btn.setAttribute("aria-label",tip);
+    return btn;
+  };
+
+  // א. הערה אישית שלי (עט אפור-כחול)
+  if(hasNote){
+    wrap.append(makeMark("mark-note",notePenSvg,"כתבת כאן הערה אישית — לחיצה לפתיחה","n","notes"));
+  }
+  // ב. שאלה או תשובה שלי (בועת שיח תכלת שקט)
+  if(myAct.hasQA){
+    wrap.append(makeMark("mark-qa",myQaSvg,"כתבת כאן שאלה או תשובה בשקלא וטריא — לחיצה לפתיחה","q","discussion"));
+  }
+  // ג. חידוש או מאמר שלי (ספר פתוח בגוון זהב-ברונזה)
+  if(myAct.hasChidush){
+    wrap.append(makeMark("mark-chidush",myChidushSvg,"כתבת כאן חידוש או מאמר — לחיצה לפתיחה","h","innovations"));
+  }
+  return wrap;
+}
+
 function refreshVersePrivateNoteMarks(){
   if(!active||active.view!=="read")return;
-  const st=getAuth();
-  const hasApi=st.signedIn&&typeof CloudService!=="undefined"&&typeof CloudService.hasPrivateNote==="function";
   document.querySelectorAll(".verse-unit[data-verse]").forEach(unit=>{
     const vNum=Number(unit.dataset.verse);
-    const key=active.part.id+":"+active.chapter+":"+vNum;
-    const hasNote=hasApi&&CloudService.hasPrivateNote(key);
-    let mark=unit.querySelector(".verse-note-mark");
-    if(hasNote&&!mark){
-      mark=button("","verse-note-mark",ev=>{
-        ev.preventDefault();
-        ev.stopPropagation();
-        if(readingMode)setReadingMode(false);
-        panelClosed=false;
-        panelTab="n";
-        location.hash=readUrl(active.part.id,active.chapter,vNum)+"/notes";
-      });
-      mark.innerHTML=notePenSvg;
-      mark.title="יש לך הערה אישית על קטע זה — לחיצה לפתיחה";
-      mark.setAttribute("aria-label","פתיחת ההערה האישית לקטע זה");
-      const vLink=unit.querySelector(".verse");
-      if(vLink)vLink.prepend(mark);
-    }else if(!hasNote&&mark){
-      mark.remove();
+    const vLink=unit.querySelector(".verse");
+    if(!vLink)return;
+    const oldWrap=vLink.querySelector(".verse-personal-marks");
+    if(oldWrap)oldWrap.remove();
+    const oldSingle=vLink.querySelector(".verse-note-mark");
+    if(oldSingle)oldSingle.remove();
+
+    const marks=buildPersonalMarksForVerse(active.part.id,active.chapter,vNum);
+    if(marks){
+      vLink.prepend(marks);
+      unit.classList.add("has-private-note");
+    }else{
+      unit.classList.remove("has-private-note");
     }
-    unit.classList.toggle("has-private-note",hasNote);
   });
 }
 
@@ -2741,7 +3064,9 @@ function reader(info){
     tools.append(mefarshimBtn);
   }
   if(!info.book.sample){
-    tools.append(button(info.part.kind==="bavli"?"בחירת דף":"בחירת פרק","outline",()=>chapterPicker(info)));
+    const isChumashBtn=!info.part.kind&&typeof StudyCalendar!=="undefined"&&StudyCalendar.isTorahBook(info.part.id);
+    const pickerLbl=info.part.kind==="bavli"?"דפים / פרקים":isChumashBtn?"פרשיות / פרקים":"בחירת פרק";
+    tools.append(button(pickerLbl,"outline",()=>chapterPicker(info)));
     if(!info.part.kind){
       const cantBtn=button(showCantillation?"הסתרת טעמים":"הצגת טעמים","outline"+(showCantillation?" is-active-tool":""),()=>{showCantillation=!showCantillation;render(true);});
       cantBtn.setAttribute("aria-pressed",String(showCantillation));
@@ -2761,21 +3086,10 @@ function reader(info){
     const label=coord?"הלכה "+heb(coord[0]+1)+" · קטע "+heb(coord[1]+1):unitName(info)+" "+heb(vNum);
     a.setAttribute("aria-label",label+" "+displayText(v));
     a.title="לחיצה לעיון · לחיצה כפולה למצב מיקוד";
-    const unitKeyForNote=info.part.id+":"+info.chapter+":"+vNum;
-    if(getAuth().signedIn&&typeof CloudService!=="undefined"&&CloudService.hasPrivateNote(unitKeyForNote)){
+    const personalMarks=buildPersonalMarksForVerse(info.part.id,info.chapter,vNum);
+    if(personalMarks){
       unit.classList.add("has-private-note");
-      const mark=button("","verse-note-mark",ev=>{
-        ev.preventDefault();
-        ev.stopPropagation();
-        if(readingMode)setReadingMode(false);
-        panelClosed=false;
-        panelTab="n";
-        location.hash=readUrl(info.part.id,info.chapter,vNum)+"/notes";
-      });
-      mark.innerHTML=notePenSvg;
-      mark.title="יש לך הערה אישית על קטע זה — לחיצה לפתיחה";
-      mark.setAttribute("aria-label","פתיחת ההערה האישית לקטע זה");
-      a.append(mark);
+      a.append(personalMarks);
     }
     a.append(node("sup","",coord?label:heb(vNum)),document.createTextNode(displayText(v)));
     a.addEventListener("click",ev=>{
@@ -2785,12 +3099,20 @@ function reader(info){
         updatePanel();
         return;
       }
+      if(isMobileViewport()){
+        // בטלפון בלבד: לחיצה על פסוק מסמנת אותו בצורה נקייה בלי לפתוח אוטומטית את המגירה — המשתמש פותח דרך הסרגל התחתון
+        if(active)active={...active,verse:vNum,hasExplicitVerse:true};
+        const nextHash=readUrl(info.part.id,info.chapter,vNum);
+        if(location.hash!==nextHash)history.replaceState(null,"",nextHash);
+        updatePanel();
+        return;
+      }
       panelClosed=false;
       location.hash=readUrl(info.part.id,info.chapter,vNum)+"/"+tabRoute();
     });
     a.addEventListener("dblclick",ev=>{
       ev.preventDefault();
-      if(readingMode)return;
+      if(readingMode||isMobileViewport())return;
       window.getSelection?.()?.removeAllRanges?.();
       enterFocusForVerse(vNum);
     });
@@ -5412,7 +5734,10 @@ function makeCollapsibleHeader(card,isOpen,onToggle,buildInner){
 function ensureUnitCloudSubscription(){
   const key=currentKey();
   if(!key||typeof CloudService==="undefined"||!CloudService.isReady())return;
-  if(cloudUnitKey===key)return;
+  if(cloudUnitKey===key){
+    refreshTabActivityDots();
+    return;
+  }
   cloudUnitKey=key;
   cloudEntries=[];
   cloudLoaded=false;
@@ -5422,7 +5747,9 @@ function ensureUnitCloudSubscription(){
     if(currentKey()!==key)return;
     cloudEntries=entries;
     cloudLoaded=loaded;
-    if(panelTab==="q"||panelTab==="h")updatePanel();
+    refreshTabActivityDots();
+    const panelVisible=!readingMode&&(isMobileViewport()?mobileSheetOpen:(!panelClosed&&active?.verse));
+    if(panelVisible&&(panelTab==="q"||panelTab==="h"))updatePanel();
   });
 }
 
@@ -5914,8 +6241,52 @@ function updateReopenToolButton(){
   }
 }
 
+function removeMobileStudyChrome(){
+  $("mobileStudyBar")?.remove();
+  $("mobileSheetBackdrop")?.remove();
+  document.body?.classList.remove("mobile-sheet-open");
+}
+
+function renderMobileStudyBar(){
+  $("mobileStudyBar")?.remove();
+  if(!isMobileViewport()||!active||active.view!=="read"||readingMode)return;
+  const bar=node("nav","mobile-study-bar");
+  bar.id="mobileStudyBar";
+  bar.setAttribute("aria-label","ניווט חלון הלימוד");
+  const defs=[["c","מפרשים"],["q","שקלא וטריא"],["h","חידושים"],["n","הערות"]];
+  const key=currentKey();
+  for(const [id,label] of defs){
+    const isAct=Boolean(mobileSheetOpen&&panelTab===id);
+    const b=button("","mobile-bar-btn"+(isAct?" is-active":""),()=>{
+      if(!active.verse&&active.verses?.length){
+        active={...active,verse:1,hasExplicitVerse:true};
+      }
+      if(mobileSheetOpen&&panelTab===id){
+        mobileSheetOpen=false;
+        updatePanel();
+        return;
+      }
+      panelTab=id;
+      mobileSheetOpen=true;
+      if(id==="q"||id==="h")markTabActivitySeen(currentKey(),id);
+      updatePanel();
+    });
+    if(id==="q"||id==="h")b.dataset.activityTab=id;
+    b.setAttribute("aria-pressed",String(isAct));
+    b.append(node("span","mobile-bar-label",label));
+    if((id==="q"||id==="h")&&hasUnseenTabActivity(key,id)){
+      const dot=node("span","tab-activity-dot","");
+      dot.setAttribute("aria-label","קיים תוכן חדש");
+      b.append(dot);
+    }
+    bar.append(b);
+  }
+  document.body.append(bar);
+}
+
 function updatePanel(){
   hideQuotePopover();
+  removeMobileStudyChrome();
   const layout=$("readLayout");if(!layout)return;
   const oldPanel=$("studyPanel");if(oldPanel)oldPanel.remove();
   const oldFocus=$("focusVerseBar");if(oldFocus)oldFocus.remove();
@@ -5985,26 +6356,45 @@ function updatePanel(){
     return;
   }
 
-  const hasOpenPanel=Boolean(active?.verse&&!panelClosed);
-  if(!hasOpenPanel)focusMode=false;
+  const mobileMode=isMobileViewport();
+  if(mobileMode&&active&&!active.verse&&active.verses?.length){
+    active={...active,verse:1};
+  }
+  const hasOpenPanel=mobileMode
+    ? Boolean(active?.verse&&mobileSheetOpen)
+    : Boolean(active?.verse&&!panelClosed);
+  if(!hasOpenPanel||mobileMode)focusMode=false;
 
-  layout.classList.toggle("with-panel",hasOpenPanel&&!focusMode);
-  layout.classList.toggle("focus-mode",hasOpenPanel&&focusMode);
+  layout.classList.toggle("with-panel",!mobileMode&&hasOpenPanel&&!focusMode);
+  layout.classList.toggle("focus-mode",!mobileMode&&hasOpenPanel&&focusMode);
 
   document.querySelectorAll(".verse-unit").forEach((u,i)=>{
     u.classList.remove("is-reading-open");
-    const sel=hasOpenPanel&&active.verse===i+1;
+    const sel=(mobileMode?Boolean(active?.verse):hasOpenPanel)&&active.verse===i+1;
     u.classList.toggle("is-selected",sel);
     const vLink=u.querySelector(".verse");
     if(vLink)vLink.classList.toggle("selected",sel);
   });
 
-  updateReopenToolButton();
-  if(hasOpenPanel){
-    recordStudyTrail(active);
-    renderStudyTrailBar();
+  if(mobileMode){
+    ensureUnitCloudSubscription();
+    renderMobileStudyBar();
+    if(active?.verse){
+      recordStudyTrail(active);
+      renderStudyTrailBar();
+    }
+    if(!mobileSheetOpen){
+      refreshTabActivityDots();
+      return;
+    }
+  }else{
+    updateReopenToolButton();
+    if(hasOpenPanel){
+      recordStudyTrail(active);
+      renderStudyTrailBar();
+    }
+    if(!hasOpenPanel)return;
   }
-  if(!hasOpenPanel)return;
 
   // Slim top verse strip in Focus Mode
   if(focusMode){
@@ -6039,12 +6429,23 @@ function updatePanel(){
     layout.append(focusBar);
   }
 
-  const panel=node("aside","study-panel");panel.id="studyPanel";
+  const panel=node("aside","study-panel"+(mobileMode?" mobile-study-drawer":""));panel.id="studyPanel";
+  if(mobileMode){
+    document.body?.classList.add("mobile-sheet-open");
+    const backdrop=node("div","mobile-sheet-backdrop");
+    backdrop.id="mobileSheetBackdrop";
+    backdrop.addEventListener("click",()=>{
+      mobileSheetOpen=false;
+      updatePanel();
+    });
+    document.body.append(backdrop);
+    panel.append(node("div","mobile-drawer-handle"));
+  }
   const head=node("div","panel-head");
-  head.append(node("h2","",focusMode?"מצב מיקוד · מפרשים ודיונים":"חלון לימוד"));
+  head.append(node("h2","",mobileMode?({c:"מפרשים",q:"שקלא וטריא",h:"חידושים ומאמרים",n:"הערות אישיות"}[panelTab]||"חלון לימוד"):(focusMode?"מצב מיקוד · מפרשים ודיונים":"חלון לימוד")));
   const headActions=node("div","panel-head-actions");
 
-  if(!focusMode){
+  if(!focusMode&&!mobileMode){
     const expandBtn=button("","focus-btn",()=>{focusMode=true;updatePanel();window.scrollTo({top:0,behavior:"smooth"});});
     expandBtn.id="expandFocusBtn";
     expandBtn.innerHTML=expandIcon+"<span>הרחב למיקוד</span>";
@@ -6052,7 +6453,12 @@ function updatePanel(){
     headActions.append(expandBtn);
   }
 
-  const closeBtn=button("×","close",()=>{
+  const closeBtn=button(mobileMode?"סגירה ×":"×",mobileMode?"outline mobile-drawer-close":"close",()=>{
+    if(mobileMode){
+      mobileSheetOpen=false;
+      updatePanel();
+      return;
+    }
     panelClosed=true;
     focusMode=false;
     location.hash=readUrl(active.part.id,active.chapter);
@@ -6195,22 +6601,39 @@ function renderPrivateNotesTab(panel,info){
   panel.append(box);
 }
 
-  const tabs=node("div","tabs");
   const stAuth=getAuth();
-  if(panelTab==="n"&&!stAuth.signedIn)panelTab="c";
-  const tabDefs=[["c","מפרשים"],["q","שקלא וטריא"],["h","חידושים"]];
-  if(stAuth.signedIn)tabDefs.push(["n","הערות אישיות"]);
-  const hasCurNote=stAuth.signedIn&&typeof CloudService!=="undefined"&&CloudService.hasPrivateNote(currentKey());
-  for(const [id,label] of tabDefs){
-    const b=button("","tab"+(panelTab===id?" active":""),()=>{panelTab=id;updatePanel();});
-    b.append(document.createTextNode(label));
-    if(id==="n"&&hasCurNote)b.append(node("span","tab-note-dot",""));
-    b.setAttribute("aria-pressed",String(panelTab===id));tabs.append(b);
+  if(!mobileMode&&panelTab==="n"&&!stAuth.signedIn)panelTab="c";
+  if(panelTab==="q"||panelTab==="h")markTabActivitySeen(currentKey(),panelTab);
+
+  if(!mobileMode){
+    const tabs=node("div","tabs");
+    const tabDefs=[["c","מפרשים"],["q","שקלא וטריא"],["h","חידושים ומאמרים"]];
+    if(stAuth.signedIn)tabDefs.push(["n","הערות אישיות"]);
+    const curUnitKey=currentKey();
+    for(const [id,label] of tabDefs){
+      const b=button("","tab"+(panelTab===id?" active":""),()=>{
+        panelTab=id;
+        if(id==="q"||id==="h")markTabActivitySeen(currentKey(),id);
+        updatePanel();
+      });
+      b.append(document.createTextNode(label));
+      // נקודת חיווי נקייה אך ורק על "שקלא וטריא" ו-"חידושים ומאמרים" כשיש תוכן שלא נצפה (בלי מספר!)
+      if(id==="q"||id==="h"){
+        b.dataset.activityTab=id;
+        if(hasUnseenTabActivity(curUnitKey,id)){
+          const dot=node("span","tab-activity-dot","");
+          dot.setAttribute("aria-label","קיים תוכן חדש");
+          b.append(dot);
+        }
+      }
+      b.setAttribute("aria-pressed",String(panelTab===id));tabs.append(b);
+    }
+    panel.append(tabs);
   }
-  panel.append(tabs);
   layout.append(panel);
 
   ensureUnitCloudSubscription();
+  refreshTabActivityDots();
   if(panelTab==="c"){renderCommentaries(panel,active);return;}
   if(panelTab==="q"){renderDiscussionsTab(panel);return;}
   if(panelTab==="n"){renderPrivateNotesTab(panel,active);return;}
@@ -6442,7 +6865,14 @@ function render(keepScroll=false){
   const viewKey=info.view==="read"?["read",info.part.id,info.chapter].join("/"):info.view;
   const same=viewKey===lastView;
   if(info.view==="read"){
-    if(!same){focusMode=false;readingOpenVerse=0;}
+    if(!same){
+      focusMode=false;
+      readingOpenVerse=0;
+      // בטלפון בלבד: פתיחה נקייה רק עם המקור (אלא אם הגענו מקישור ישיר לדיון/התראה או הערה)
+      mobileSheetOpen=Boolean(info.focusId||info.privateNotes);
+    }else if(info.focusId){
+      mobileSheetOpen=true;
+    }
     if(info.hasExplicitVerse&&info.verse>0)panelClosed=false;
     if(info.focusId||info.discussion||info.innovations||info.privateNotes||info.isDafYomiRoute){
       if(readingMode)setReadingMode(false);
@@ -6461,7 +6891,8 @@ function render(keepScroll=false){
     }
     try{localStorage.setItem("bm-recent",JSON.stringify({id:info.part.id,chapter:info.chapter}));}catch{}
   }else{
-    active=null;focusMode=false;
+    active=null;focusMode=false;mobileSheetOpen=false;
+    removeMobileStudyChrome();
     const content=info.view==="welcome"
       ? welcomePage()
       : info.view==="personal"
@@ -6697,6 +7128,15 @@ document.addEventListener("keydown",ev=>{
   }
 });
 
+let lastWasMobileViewport=isMobileViewport();
+window.addEventListener("resize",()=>{
+  const nowMob=isMobileViewport();
+  if(nowMob!==lastWasMobileViewport){
+    lastWasMobileViewport=nowMob;
+    if(active?.view==="read")updatePanel();
+    else removeMobileStudyChrome();
+  }
+});
 window.addEventListener("hashchange",()=>render());
 if(typeof CloudService!=="undefined"){
   CloudService.init();
@@ -6729,6 +7169,9 @@ if(typeof CloudService!=="undefined"){
     if(active?.view==="read"&&panelTab==="n"&&!document.querySelector(".private-note-form")){
       updatePanel();
     }
+  });
+  CloudService.onMyActivityChange(()=>{
+    refreshVersePrivateNoteMarks();
   });
   CloudService.onProgressChange(prog=>{
     if(lastView==="home")refreshHomeAnchors();
