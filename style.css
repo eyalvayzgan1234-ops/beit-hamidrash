@@ -1988,6 +1988,45 @@ button:disabled {
   flex-wrap: wrap;
 }
 
+.reply-footer-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-right: auto;
+}
+
+.author-meta-block {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 6px;
+}
+
+.post-time-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+.post-edited-stamp {
+  color: var(--muted);
+  opacity: 0.9;
+}
+
+.publish-as-note {
+  margin: 8px 0 2px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--soft);
+  color: var(--muted);
+  font-size: 13px;
+  user-select: none;
+}
+
 /* Distinct Quoted Block ("שאל על הציטוט הזה") */
 .quoted-block {
   background: #EEF4FB;
@@ -2175,21 +2214,25 @@ button:disabled {
   line-height: 1.48;
 }
 
-/* 4 Hebrew Fonts with Clean Hebrew Fallbacks */
-.font-normal {
+/* 4 Hebrew Fonts with Clean Hebrew Fallbacks (both whole-block legacy and partial inline ff-*) */
+.font-normal,
+.ff-normal {
   font-family: "Heebo", Arial, sans-serif;
 }
 
-.font-handwriting {
+.font-handwriting,
+.ff-handwriting {
   font-family: "Gveret Levin", "Dana Yad", "Segoe Print", "Heebo", Arial, sans-serif;
 }
 
-.font-stam {
+.font-stam,
+.ff-stam {
   font-family: "David Libre", "Frank Ruhl Libre", "David", Georgia, serif;
   letter-spacing: 0.01em;
 }
 
-.font-rashi {
+.font-rashi,
+.ff-rashi {
   font-family: "Noto Rashi Hebrew", "Frank Ruhl Libre", "David", Georgia, serif;
 }
 
@@ -2488,6 +2531,10 @@ button:disabled {
   margin-top: 0;
 }
 
+.admin-mod-subtabs {
+  margin: 0 0 12px;
+}
+
 .admin-card {
   border: 1px solid var(--line);
   border-right: 3px solid var(--gold);
@@ -2497,14 +2544,58 @@ button:disabled {
   margin-bottom: 10px;
 }
 
+.admin-card.is-rejected-card {
+  border-right-color: var(--line-strong);
+  opacity: 0.94;
+}
+
 .admin-card-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
   margin-bottom: 6px;
   font-size: 13px;
+}
+
+.admin-card-meta-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.admin-card-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.admin-source-chip {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--primary);
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 3px 9px;
+}
+
+.admin-history-bar {
+  align-items: center;
+  justify-content: space-between;
+}
+
+:root[data-theme="night"] .admin-source-chip {
+  background: var(--soft);
+  color: var(--gold-light);
+  border-color: var(--line-strong);
+}
+
+:root[data-theme="night"] .publish-as-note {
+  background: var(--soft);
+  color: var(--muted);
 }
 
 .admin-user-row {

@@ -436,8 +436,12 @@ function entryHref(entry,focusId=""){
 function navigateToSourceHash(href,closeDlgId=""){
   if(!href)return;
   panelClosed=false;
+  if(readingMode&&(href.includes("/discussion")||href.includes("/innovations")||href.includes("?focus="))){
+    setReadingMode(false);
+  }
   if(closeDlgId)$(closeDlgId)?.close();
   if(location.hash===href){
+    cloudUnitKey="";
     render(true);
   }else{
     location.hash=href;
@@ -654,7 +658,7 @@ function home(){
         spTop,
         node("h3","spotlight-title",formatEntryRefShort(top.sample)),
         node("p","spotlight-excerpt",entrySnippet(top.sample,180)),
-        renderAuthorMeta(top.sample.authorName||"לומד",top.sample.authorUid,top.sample.authorRank,"")
+        renderAuthorMeta(top.sample.authorName||"לומד",top.sample.authorUid,top.sample.authorRank,"",top.sample)
       );
       const spAct=node("div","spotlight-actions");
       spAct.append(link("כניסה לעיון במקור ←",entryHref(top.sample),"primary"));
@@ -689,7 +693,7 @@ function home(){
         card.append(
           cHead,
           node("h3","",entrySnippet(entry,130)),
-          renderAuthorMeta(entry.authorName||"לומד",entry.authorUid,entry.authorRank,""),
+          renderAuthorMeta(entry.authorName||"לומד",entry.authorUid,entry.authorRank,"",entry),
           link("פתיחת העיון ←",entryHref(entry),"feature-link")
         );
         recentGrid.append(card);
@@ -726,7 +730,7 @@ function home(){
         card.append(
           cHead,
           node("h3","",entrySnippet(entry,135)),
-          renderAuthorMeta(entry.authorName||"לומד",entry.authorUid,entry.authorRank,reactsCount?reactsCount+" תגובות תורניות":"")
+          renderAuthorMeta(entry.authorName||"לומד",entry.authorUid,entry.authorRank,reactsCount?reactsCount+" תגובות תורניות":"",entry)
         );
         card.append(link("לנסות ליישב את הקושיה ←",entryHref(entry),"feature-link"));
         tzGrid.append(card);
@@ -766,7 +770,7 @@ function home(){
         card.append(
           cHead,
           node("h3","",entrySnippet(entry,145)),
-          renderAuthorMeta(entry.authorName||"לומד",entry.authorUid,entry.authorRank,rCount?(rCount+(isArt?" סימני מאמר יפה":" סימני חידוש יפה")):"")
+          renderAuthorMeta(entry.authorName||"לומד",entry.authorUid,entry.authorRank,rCount?(rCount+(isArt?" סימני מאמר יפה":" סימני חידוש יפה")):"",entry)
         );
         const foot=node("div","weekly-card-foot");
         foot.append(link(isArt?"לקריאת המאמר ←":"לקריאת החידוש ←",entryHref(entry),"feature-link"));
@@ -966,12 +970,14 @@ function hasEmojis(str){
   return stripEmojis(s)!==s;
 }
 
-/* ---------- Safe Formatted Text (Fonts, 3 Inline Size Levels, Bold, Underline) ---------- */
+/* ---------- Safe Formatted Text (Inline Fonts, 3 Inline Size Levels, Bold, Underline) ---------- */
 const ALLOWED_FONTS=new Set(["normal","handwriting","stam","rashi"]);
+const ALLOWED_FONT_CLASSES=new Set(["ff-normal","ff-handwriting","ff-stam","ff-rashi"]);
 const ALLOWED_SIZE_CLASSES=new Set(["fs-1","fs-2","fs-3"]);
 const SIZE_LEVEL_NAMES={1:"קטן",2:"רגיל",3:"גדול"};
 let editorFormat={font:"normal",size:2};
 let editorQuote=null;
+let savedEditorRange=null;
 
 function clampSizeLevel(lvl){
   const n=Number(lvl);
@@ -997,24 +1003,64 @@ function updateSizeBadgeUI(){
 function applyEditorFormatClasses(){
   const box=$("editRichText");
   if(box){
-    box.className="rich-editor font-"+editorFormat.font;
+    box.className="rich-editor font-normal";
   }
   const sel=$("editFont");
   if(sel)sel.value=editorFormat.font;
   updateSizeBadgeUI();
 }
 
-function findEnclosingSizeSpan(nodeEl,rootBox){
+function captureEditorSelection(){
+  const box=$("editRichText");
+  if(!box)return;
+  const sel=window.getSelection?.();
+  if(!sel||!sel.rangeCount)return;
+  const r=sel.getRangeAt(0);
+  if(box.contains(r.commonAncestorContainer)){
+    savedEditorRange=r.cloneRange();
+  }
+}
+
+function getEditorWorkingRange(){
+  const box=$("editRichText");
+  if(!box)return null;
+  const sel=window.getSelection?.();
+  if(!sel)return null;
+  if(sel.rangeCount&&box.contains(sel.getRangeAt(0).commonAncestorContainer)){
+    return sel.getRangeAt(0);
+  }
+  if(savedEditorRange&&box.contains(savedEditorRange.commonAncestorContainer)){
+    sel.removeAllRanges();
+    sel.addRange(savedEditorRange);
+    return sel.getRangeAt(0);
+  }
+  const r=document.createRange();
+  r.selectNodeContents(box);
+  r.collapse(false);
+  sel.removeAllRanges();
+  sel.addRange(r);
+  return r;
+}
+
+function findEnclosingClassSpan(nodeEl,rootBox,classSet){
   let cur=nodeEl;
   while(cur&&cur!==rootBox){
     if(cur.nodeType===1&&cur.tagName==="SPAN"){
-      for(const cls of ALLOWED_SIZE_CLASSES){
+      for(const cls of classSet){
         if(cur.classList.contains(cls))return cur;
       }
     }
     cur=cur.parentNode;
   }
   return null;
+}
+
+function findEnclosingSizeSpan(nodeEl,rootBox){
+  return findEnclosingClassSpan(nodeEl,rootBox,ALLOWED_SIZE_CLASSES);
+}
+
+function findEnclosingFontSpan(nodeEl,rootBox){
+  return findEnclosingClassSpan(nodeEl,rootBox,ALLOWED_FONT_CLASSES);
 }
 
 function getSizeLevelFromSpan(spanEl){
@@ -1024,30 +1070,47 @@ function getSizeLevelFromSpan(spanEl){
   return 2;
 }
 
-function syncCurrentSizeFromCaret(){
+function getFontFromSpan(spanEl){
+  if(!spanEl)return "normal";
+  for(const f of ALLOWED_FONTS){
+    if(spanEl.classList.contains("ff-"+f))return f;
+  }
+  return "normal";
+}
+
+function syncCurrentFormatFromCaret(){
   const box=$("editRichText");
   if(!box)return;
   const sel=window.getSelection?.();
   if(!sel||!sel.rangeCount)return;
   const anchor=sel.anchorNode;
   if(!anchor||!box.contains(anchor))return;
-  const span=findEnclosingSizeSpan(anchor.nodeType===1?anchor:anchor.parentNode,box);
-  editorFormat.size=getSizeLevelFromSpan(span);
+  captureEditorSelection();
+  const baseEl=anchor.nodeType===1?anchor:anchor.parentNode;
+  const sizeSpan=findEnclosingSizeSpan(baseEl,box);
+  editorFormat.size=getSizeLevelFromSpan(sizeSpan);
   updateSizeBadgeUI();
+  const fontSpan=findEnclosingFontSpan(baseEl,box);
+  const fName=getFontFromSpan(fontSpan);
+  editorFormat.font=fName;
+  const fontSel=$("editFont");
+  if(fontSel&&document.activeElement!==fontSel)fontSel.value=fName;
 }
 
-function unwrapNestedSizeSpans(container){
+function unwrapNestedClassSpans(container,classSet){
   const spans=[...container.querySelectorAll("span")];
   for(const sp of spans){
-    const isSize=[...ALLOWED_SIZE_CLASSES].some(c=>sp.classList.contains(c));
-    if(isSize){
+    const matched=[...classSet].filter(c=>sp.classList.contains(c));
+    if(!matched.length)continue;
+    for(const c of matched)sp.classList.remove(c);
+    if(sp.classList.length===0){
       while(sp.firstChild)sp.parentNode.insertBefore(sp.firstChild,sp);
       sp.remove();
     }
   }
 }
 
-function splitSizeSpanAtRange(spanEl,range){
+function splitSpanAtRange(spanEl,range){
   const afterRange=document.createRange();
   afterRange.setStart(range.endContainer,range.endOffset);
   afterRange.setEndAfter(spanEl.lastChild||spanEl);
@@ -1069,38 +1132,25 @@ function splitSizeSpanAtRange(spanEl,range){
   return {parent:spanEl.parentNode,beforeNode:spanEl.nextSibling};
 }
 
-function applyInlineFontSize(targetLevel){
+function applyInlineSpanStyle(className,classSet){
   const box=$("editRichText");
   if(!box)return;
-  const lvl=clampSizeLevel(targetLevel);
-  editorFormat.size=lvl;
-  updateSizeBadgeUI();
-
   box.focus();
   const sel=window.getSelection?.();
   if(!sel)return;
-  let range;
-  if(sel.rangeCount&&box.contains(sel.getRangeAt(0).commonAncestorContainer)){
-    range=sel.getRangeAt(0);
-  }else{
-    range=document.createRange();
-    range.selectNodeContents(box);
-    range.collapse(false);
-    sel.removeAllRanges();
-    sel.addRange(range);
-  }
+  const range=getEditorWorkingRange();
+  if(!range)return;
 
   // מצב א׳: טקסט מסומן — משנה רק את הקטע המסומן
   if(!range.collapsed){
     const extracted=range.extractContents();
-    unwrapNestedSizeSpans(extracted);
+    unwrapNestedClassSpans(extracted,classSet);
     const wrap=document.createElement("span");
-    wrap.className="fs-"+lvl;
+    wrap.className=className;
     wrap.append(extracted);
-    // אם הסמן היה בתוך span גודל קיים — נפצל אותו כדי שהטקסט שלפני ואחרי לא יושפעו
-    const hostSpan=findEnclosingSizeSpan(range.startContainer.nodeType===1?range.startContainer:range.startContainer.parentNode,box);
+    const hostSpan=findEnclosingClassSpan(range.startContainer.nodeType===1?range.startContainer:range.startContainer.parentNode,box,classSet);
     if(hostSpan){
-      const {parent,beforeNode}=splitSizeSpanAtRange(hostSpan,range);
+      const {parent,beforeNode}=splitSpanAtRange(hostSpan,range);
       parent.insertBefore(wrap,beforeNode);
     }else{
       range.insertNode(wrap);
@@ -1109,14 +1159,16 @@ function applyInlineFontSize(targetLevel){
     nextRange.selectNodeContents(wrap);
     sel.removeAllRanges();
     sel.addRange(nextRange);
+    savedEditorRange=nextRange.cloneRange();
     updateToolbarActiveStates();
     return;
   }
 
   // מצב ב׳: מהסמן והלאה בזמן כתיבה (בלי לשנות טקסט קודם)
-  const hostSpan=findEnclosingSizeSpan(range.startContainer.nodeType===1?range.startContainer:range.startContainer.parentNode,box);
+  const hostSpan=findEnclosingClassSpan(range.startContainer.nodeType===1?range.startContainer:range.startContainer.parentNode,box,classSet);
   if(hostSpan&&(hostSpan.textContent||"").replace(/\u200B/g,"").length===0){
-    hostSpan.className="fs-"+lvl;
+    for(const c of classSet)hostSpan.classList.remove(c);
+    hostSpan.classList.add(className);
     const zw=document.createTextNode("\u200B");
     hostSpan.replaceChildren(zw);
     const caretRange=document.createRange();
@@ -1124,17 +1176,18 @@ function applyInlineFontSize(targetLevel){
     caretRange.collapse(true);
     sel.removeAllRanges();
     sel.addRange(caretRange);
+    savedEditorRange=caretRange.cloneRange();
     updateToolbarActiveStates();
     return;
   }
 
   const fresh=document.createElement("span");
-  fresh.className="fs-"+lvl;
+  fresh.className=className;
   const zw=document.createTextNode("\u200B");
   fresh.append(zw);
 
   if(hostSpan){
-    const {parent,beforeNode}=splitSizeSpanAtRange(hostSpan,range);
+    const {parent,beforeNode}=splitSpanAtRange(hostSpan,range);
     parent.insertBefore(fresh,beforeNode);
   }else{
     range.insertNode(fresh);
@@ -1144,7 +1197,23 @@ function applyInlineFontSize(targetLevel){
   caretRange.collapse(true);
   sel.removeAllRanges();
   sel.addRange(caretRange);
+  savedEditorRange=caretRange.cloneRange();
   updateToolbarActiveStates();
+}
+
+function applyInlineFontSize(targetLevel){
+  const lvl=clampSizeLevel(targetLevel);
+  editorFormat.size=lvl;
+  updateSizeBadgeUI();
+  applyInlineSpanStyle("fs-"+lvl,ALLOWED_SIZE_CLASSES);
+}
+
+function applyInlineFontFamily(targetFont){
+  const font=ALLOWED_FONTS.has(targetFont)?targetFont:"normal";
+  editorFormat.font=font;
+  const selEl=$("editFont");
+  if(selEl)selEl.value=font;
+  applyInlineSpanStyle("ff-"+font,ALLOWED_FONT_CLASSES);
 }
 
 function updateToolbarActiveStates(){
@@ -1155,12 +1224,12 @@ function updateToolbarActiveStates(){
     bBtn.classList.toggle("active",document.queryCommandState("bold"));
     uBtn.classList.toggle("active",document.queryCommandState("underline"));
   }catch{}
-  syncCurrentSizeFromCaret();
+  syncCurrentFormatFromCaret();
 }
 
 function sanitizeDomToSafeFragment(rootNode){
   const frag=document.createDocumentFragment();
-  const walk=(src,target,bold,underline,sizeCls)=>{
+  const walk=(src,target,bold,underline,sizeCls,fontCls)=>{
     for(const child of src.childNodes){
       if(child.nodeType===3){
         const clean=stripEmojis((child.nodeValue||"").replace(/\u200B/g,""));
@@ -1168,9 +1237,12 @@ function sanitizeDomToSafeFragment(rootNode){
         let out=document.createTextNode(clean);
         if(underline){const u=document.createElement("u");u.append(out);out=u;}
         if(bold){const s=document.createElement("strong");s.append(out);out=s;}
-        if(sizeCls&&ALLOWED_SIZE_CLASSES.has(sizeCls)&&sizeCls!=="fs-2"){
+        const classes=[];
+        if(sizeCls&&ALLOWED_SIZE_CLASSES.has(sizeCls)&&sizeCls!=="fs-2")classes.push(sizeCls);
+        if(fontCls&&ALLOWED_FONT_CLASSES.has(fontCls)&&fontCls!=="ff-normal")classes.push(fontCls);
+        if(classes.length){
           const sp=document.createElement("span");
-          sp.className=sizeCls;
+          sp.className=classes.join(" ");
           sp.append(out);
           out=sp;
         }
@@ -1189,16 +1261,20 @@ function sanitizeDomToSafeFragment(rootNode){
         const nextBold=bold||tag==="b"||tag==="strong"||st.fontWeight==="bold"||Number(st.fontWeight)>=600;
         const nextUnder=underline||tag==="u"||(st.textDecoration&&st.textDecoration.includes("underline"));
         let nextSize=sizeCls;
+        let nextFont=fontCls;
         if(tag==="span"&&child.classList){
           for(const cls of ALLOWED_SIZE_CLASSES){
             if(child.classList.contains(cls)){nextSize=cls;break;}
           }
+          for(const cls of ALLOWED_FONT_CLASSES){
+            if(child.classList.contains(cls)){nextFont=cls;break;}
+          }
         }
-        walk(child,target,nextBold,nextUnder,nextSize);
+        walk(child,target,nextBold,nextUnder,nextSize,nextFont);
       }
     }
   };
-  walk(rootNode,frag,false,false,"");
+  walk(rootNode,frag,false,false,"","");
   return frag;
 }
 
@@ -1375,13 +1451,14 @@ function linkifyTorahReferences(container){
 
 function renderFormattedBody(item){
   const fmt=item?.format||{};
-  const font=ALLOWED_FONTS.has(fmt.font)?fmt.font:"normal";
-  const hasInlineSizes=typeof item?.html==="string"&&/class=["']fs-[123]["']/.test(item.html);
-  // תמיכה לאחור ברשומות ישנות עם גודל אחיד, ורשומות חדשות משתמשות ב-fs-1/fs-2/fs-3 פנימיים
+  const hasInlineFonts=typeof item?.html==="string"&&/class=["'][^"']*\bff-(?:normal|handwriting|stam|rashi)\b/.test(item.html);
+  const legacyFont=(!hasInlineFonts&&ALLOWED_FONTS.has(fmt.font))?fmt.font:"normal";
+  const hasInlineSizes=typeof item?.html==="string"&&/class=["'][^"']*\bfs-[123]\b/.test(item.html);
+  // תמיכה לאחור ברשומות ישנות עם גודל/גופן אחיד, ורשומות חדשות משתמשות ב-fs-* ו-ff-* פנימיים
   const legacySizeClass=(!hasInlineSizes&&fmt.size&&Number(fmt.size)!==2)
     ? (" size-"+Math.max(1,Math.min(4,Number(fmt.size)||2)))
     : "";
-  const div=node("div","formatted-body font-"+font+legacySizeClass);
+  const div=node("div","formatted-body font-"+legacyFont+legacySizeClass);
   if(item?.html){
     const parsed=document.createElement("div");
     parsed.innerHTML=item.html;
@@ -3275,9 +3352,63 @@ let chatsData={items:[],totalUnread:0};
 let activeChatState={chatId:"",otherUid:"",otherName:"",otherRank:"mevakesh",messages:[],loading:false,pickerOpen:false,directory:[]};
 let chatMessagesUnsub=null;
 let adminActiveTab="pending";
+let adminModSubTab="pending";
 
 const bellIconSvg='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 17h5l-1.4-1.4A2 2 0 0 1 18 14.2V11a6 6 0 1 0-12 0v3.2c0 .5-.2 1-.6 1.4L4 17h5m6 0a3 3 0 0 1-6 0m6 0H9"/></svg>';
 const chatIconSvg='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a8.5 8.5 0 0 1-8.5 8.5c-1.4 0-2.7-.3-3.9-.9L3 21l1.4-4.7A8.5 8.5 0 1 1 21 12Z"/><path d="M8.5 11.5h7M8.5 14.5h4.5"/></svg>';
+
+const HEB_WEEKDAYS=["יום ראשון","יום שני","יום שלישי","יום רביעי","יום חמישי","יום שישי","שבת"];
+let hebCalendarFormatter=null;
+
+function formatFullHebrewDateTime(ts){
+  if(!ts)return "";
+  let d=null;
+  if(ts instanceof Date)d=ts;
+  else if(typeof ts.toDate==="function")d=ts.toDate();
+  else if(typeof ts.seconds==="number")d=new Date(ts.seconds*1000);
+  else if(typeof ts==="number"&&Number.isFinite(ts)&&ts>0)d=new Date(ts);
+  if(!d||Number.isNaN(d.getTime()))return "";
+
+  const weekday=HEB_WEEKDAYS[d.getDay()]||"";
+  const hh=String(d.getHours()).padStart(2,"0");
+  const mm=String(d.getMinutes()).padStart(2,"0");
+  const timeStr=hh+":"+mm;
+
+  try{
+    if(!hebCalendarFormatter){
+      hebCalendarFormatter=new Intl.DateTimeFormat("he-IL-u-ca-hebrew",{
+        day:"numeric",
+        month:"long",
+        year:"numeric"
+      });
+    }
+    const parts=hebCalendarFormatter.formatToParts(d);
+    const dayRaw=parts.find(p=>p.type==="day")?.value||"";
+    const monthRaw=(parts.find(p=>p.type==="month")?.value||"").trim();
+    const yearRaw=parts.find(p=>p.type==="year")?.value||"";
+
+    const dayNum=parseInt(dayRaw.replace(/[^\d]/g,""),10);
+    const yearNum=parseInt(yearRaw.replace(/[^\d]/g,""),10);
+    const dayStr=Number.isInteger(dayNum)&&dayNum>=1?heb(dayNum):dayRaw;
+    const cleanMonth=monthRaw.replace(/^ב(?=תשרי|חשוון|חשון|כסלו|כסליו|טבת|שבט|אדר|ניסן|אייר|סיוון|סיון|תמוז|אב|אלול)/,"");
+    const monthWithBet=cleanMonth?("ב"+cleanMonth):"";
+    const yearStr=Number.isInteger(yearNum)&&yearNum>1000?heb(yearNum%1000):(yearRaw||"");
+    const hebDate=[dayStr,monthWithBet,yearStr].filter(Boolean).join(" ");
+    if(hebDate)return weekday+", "+hebDate+" • "+timeStr;
+  }catch{}
+
+  return weekday+", "+d.toLocaleDateString("he-IL")+" • "+timeStr;
+}
+
+function renderPostTimestamps(item){
+  const createdStr=formatFullHebrewDateTime(item?.createdAt||item?.updatedAt);
+  const editedStr=item?.editedAt?formatFullHebrewDateTime(item.editedAt):"";
+  if(!createdStr&&!editedStr)return null;
+  const wrap=node("div","post-time-line");
+  if(createdStr)wrap.append(node("span","post-date-stamp",createdStr));
+  if(editedStr)wrap.append(node("span","post-edited-stamp","(נערך • "+editedStr+")"));
+  return wrap;
+}
 
 function formatRelativeHebrewTime(ts){
   if(!ts)return "עכשיו";
@@ -3761,7 +3892,8 @@ function renderAuthBar(){
   }));
 }
 
-function renderAuthorMeta(authorName,authorUid,authorRank,source){
+function renderAuthorMeta(authorName,authorUid,authorRank,source,timeItem=null){
+  const box=node("div","author-meta-block");
   const wrap=node("div","author-line");
   const cleanAuthor=stripEmojis(authorName||"לומד");
   if(authorUid){
@@ -3778,7 +3910,12 @@ function renderAuthorMeta(authorName,authorUid,authorRank,source){
   if(cleanSrc){
     wrap.append(node("span","","· "+cleanSrc));
   }
-  return wrap;
+  box.append(wrap);
+  if(timeItem){
+    const tLine=renderPostTimestamps(timeItem);
+    if(tLine)box.append(tLine);
+  }
+  return box;
 }
 
 const REACTION_LABELS={
@@ -4083,6 +4220,8 @@ function renderPersonalItemsList(container,items,emptyText,isPage=false){
     card.append(head,textLink);
 
     const openFoot=node("div","received-event-foot");
+    const tsLine=renderPostTimestamps(item);
+    if(tsLine)openFoot.append(tsLine);
     const directBtn=link("פתיחה במקור ←",directHref,"text-btn");
     directBtn.onclick=ev=>{ev.preventDefault();navigateToSourceHash(directHref,isPage?"":"learnerCardDialog");};
     openFoot.append(directBtn);
@@ -4670,9 +4809,15 @@ async function openLearnerCard(uid,fallbackName="לומד",fallbackRank="mevakes
 function openAdminDialog(initialTab="pending"){
   const st=getAuth();
   if(!st.isModerator){showToast("אזור זה זמין למשיבים ולמנהל בית המדרש בלבד.");return;}
-  adminActiveTab=(!st.isAdmin&&initialTab!=="pending")?"pending":initialTab;
+  if(initialTab==="approved"||initialTab==="rejected"){
+    adminActiveTab="pending";
+    adminModSubTab=initialTab;
+  }else{
+    adminActiveTab=(!st.isAdmin&&initialTab!=="pending")?"pending":initialTab;
+    if(initialTab==="pending")adminModSubTab="pending";
+  }
   const dlg=$("adminDialog");
-  $("adminDialogTitle").textContent=st.isAdmin?"ניהול בית המדרש ואישורים":"הודעות הממתינות לאישור";
+  $("adminDialogTitle").textContent=st.isAdmin?"ניהול בית המדרש ואישורים":"אישור הודעות";
   renderAdminDialogContent();
   if(!dlg.open)dlg.showModal();
 }
@@ -4686,7 +4831,7 @@ function renderAdminDialogContent(){
   tabsEl.replaceChildren();
   const msgPendingCnt=pendingModData.messageTotal??(pendingModData.entries.length+pendingModData.replies.length);
   const namePendingCnt=(pendingModData.nameRequests||[]).length;
-  const tabDefs=[["pending","ממתינות לאישור ("+msgPendingCnt+")"]];
+  const tabDefs=[["pending","אישור הודעות ("+msgPendingCnt+")"]];
   if(st.isAdmin){
     tabDefs.push(
       ["names","בקשות שינוי שם / כינוי ("+namePendingCnt+")"],
@@ -4704,13 +4849,43 @@ function renderAdminDialogContent(){
 
   bodyEl.replaceChildren();
   if(adminActiveTab==="pending"){
-    renderAdminPendingTab(bodyEl);
+    renderAdminApprovalsView(bodyEl);
   }else if(adminActiveTab==="names"&&st.isAdmin){
     renderAdminNameRequestsTab(bodyEl);
   }else if(adminActiveTab==="users"&&st.isAdmin){
     renderAdminUsersTab(bodyEl);
   }else if(adminActiveTab==="reports"&&st.isAdmin){
     renderAdminReportsTab(bodyEl);
+  }
+}
+
+function renderAdminApprovalsView(bodyEl){
+  const msgPendingCnt=pendingModData.messageTotal??(pendingModData.entries.length+pendingModData.replies.length);
+  const subBar=node("div","sub-filter-bar admin-mod-subtabs");
+  const subDefs=[
+    ["pending","ממתין לאישור ("+msgPendingCnt+")"],
+    ["approved","אושרו"],
+    ["rejected","נדחו / הוסרו"]
+  ];
+  for(const [id,label] of subDefs){
+    const b=button(label,"filter-pill"+(adminModSubTab===id?" active":""),()=>{
+      adminModSubTab=id;
+      renderAdminDialogContent();
+    });
+    b.setAttribute("aria-pressed",String(adminModSubTab===id));
+    subBar.append(b);
+  }
+  bodyEl.append(subBar);
+
+  const listWrap=node("div","admin-mod-list");
+  bodyEl.append(listWrap);
+
+  if(adminModSubTab==="pending"){
+    renderAdminPendingTab(listWrap);
+  }else if(adminModSubTab==="approved"){
+    renderAdminHistoryTab(listWrap,"approved");
+  }else{
+    renderAdminHistoryTab(listWrap,"rejected");
   }
 }
 
@@ -4774,6 +4949,12 @@ function renderAdminNameRequestsTab(bodyEl){
   }
 }
 
+function formatAdminItemKind(item){
+  return item.itemType==="reply"
+    ? (item.parentKind==="h"?"תגובה לחידוש/מאמר":"תשובה")
+    : (item.kind==="q"?"קושיה":item.subKind==="article"?"מאמר":"חידוש");
+}
+
 function renderAdminPendingTab(bodyEl){
   const allPending=[...pendingModData.entries,...pendingModData.replies]
     .sort((a,b)=>(b.createdAt?.seconds||0)-(a.createdAt?.seconds||0));
@@ -4783,50 +4964,130 @@ function renderAdminPendingTab(bodyEl){
   }
   for(const item of allPending){
     const card=node("article","admin-card");
-    const kindLabel=item.itemType==="reply"
-      ? (item.parentKind==="h"?"תגובה לחידוש/מאמר":"תשובה")
-      : (item.kind==="q"?"קושיה":item.subKind==="article"?"מאמר":"חידוש");
+    const kindLabel=formatAdminItemKind(item);
+    const refLbl=item.refLabel||formatEntryRefShort(item);
+    const directHref=entryHref(item,item.id);
 
     const head=node("div","admin-card-head");
-    const left=node("div","author-line");
+    const left=node("div","admin-card-meta-stack");
     left.append(
       node("span","status-tag pending-tag",kindLabel+" · ממתין לאישור"),
-      renderAuthorMeta(item.authorName,item.authorUid,item.authorRank,"")
+      renderAuthorMeta(item.authorName,item.authorUid,item.authorRank,"",item)
     );
     head.append(left);
-    if(item.refLabel){
-      const parts=String(item.unitKey||"").split(":");
-      if(parts.length===3&&lookup.has(parts[0])){
-        const jump=link(item.refLabel,readUrl(parts[0],Number(parts[1]),Number(parts[2]))+(item.kind==="h"||item.parentKind==="h"?"/innovations":"/discussion"),"text-btn");
-        jump.onclick=()=>$("adminDialog").close();
+    if(refLbl){
+      if(directHref!=="#home"){
+        const jump=link(refLbl+" ←",directHref,"source-jump-link");
+        jump.onclick=ev=>{ev.preventDefault();navigateToSourceHash(directHref,"adminDialog");};
         head.append(jump);
       }else{
-        head.append(node("span","meta",item.refLabel));
+        head.append(node("span","meta",refLbl));
       }
     }
     card.append(head);
     const qBlock=renderQuoteBlock(item.quote);
     if(qBlock)card.append(qBlock);
     card.append(renderFormattedBody(item));
-    if(item.source)card.append(node("div","meta","מראה מקום: "+stripEmojis(item.source)));
 
     const modBar=node("div","inline-mod-bar");
     modBar.append(
       button("אישור לפרסום","mod-approve-btn",async ()=>{
         try{
           await CloudService.setItemStatus(item.itemType,item.id,"approved");
-          showToast("ההודעה אושרה ופורסמה באתר.");
+          showToast("ההודעה אושרה ופורסמה במקור שלה.");
         }catch(err){showToast(err?.message||"האישור לא הצליח.");}
       }),
       button("דחייה","mod-reject-btn",async ()=>{
         try{
           await CloudService.setItemStatus(item.itemType,item.id,"rejected");
-          showToast("ההודעה נדחתה.");
+          showToast("ההודעה הועברה ללשונית נדחו / הוסרו.");
         }catch(err){showToast(err?.message||"הדחייה לא הצליחה.");}
       })
     );
     card.append(modBar);
     bodyEl.append(card);
+  }
+}
+
+async function renderAdminHistoryTab(bodyEl,targetStatus){
+  const st=getAuth();
+  const isApprovedTab=targetStatus==="approved";
+  bodyEl.append(node("p","empty",isApprovedTab?"טוען היסטוריית הודעות שאושרו…":"טוען היסטוריית הודעות שנדחו או הוסרו…"));
+  try{
+    const list=await CloudService.fetchModerationHistory(targetStatus);
+    bodyEl.replaceChildren();
+    if(!list.length){
+      bodyEl.append(node("p","empty",isApprovedTab?"עדיין אין הודעות שאושרו.":"אין הודעות שנדחו או הוסרו."));
+      return;
+    }
+    for(const item of list){
+      const card=node("article","admin-card"+(isApprovedTab?"":" is-rejected-card"));
+      const kindLabel=formatAdminItemKind(item);
+      const refLbl=item.refLabel||formatEntryRefShort(item)||"מקור לא צוין";
+      const directHref=entryHref(item,item.id);
+      const actionTs=isApprovedTab
+        ? (item.approvedAt||item.updatedAt||item.createdAt)
+        : (item.rejectedAt||item.updatedAt||item.createdAt);
+      const actionTimeStr=formatFullHebrewDateTime(actionTs);
+
+      const head=node("div","admin-card-head");
+      const left=node("div","admin-card-meta-stack");
+      const badgeRow=node("div","admin-card-badges");
+      badgeRow.append(
+        node("span","status-tag "+(isApprovedTab?"approved-tag":"rejected-tag"),kindLabel+" · "+(isApprovedTab?"אושר":"נדחה / הוסר"))
+      );
+      left.append(
+        badgeRow,
+        renderAuthorMeta(item.authorName,item.authorUid,item.authorRank,"")
+      );
+      if(actionTimeStr){
+        left.append(node("div","post-time-line",(isApprovedTab?"אושר: ":"נדחה / הוסר: ")+actionTimeStr));
+      }
+      head.append(left);
+      head.append(node("span","admin-source-chip","מקור: "+refLbl));
+      card.append(head);
+
+      const qBlock=renderQuoteBlock(item.quote);
+      if(qBlock)card.append(qBlock);
+      card.append(renderFormattedBody(item));
+
+      const modBar=node("div","inline-mod-bar admin-history-bar");
+      if(isApprovedTab){
+        if(directHref!=="#home"){
+          const openLive=link("פתיחת ההודעה במקור ←",directHref,"source-jump-link");
+          openLive.onclick=ev=>{ev.preventDefault();navigateToSourceHash(directHref,"adminDialog");};
+          modBar.append(openLive);
+        }
+        modBar.append(button("הסרה מהאתר","mod-reject-btn",async ()=>{
+          try{
+            await CloudService.setItemStatus(item.itemType,item.id,"rejected");
+            showToast("ההודעה הוסרה מהאתר והועברה ללשונית נדחו / הוסרו.");
+            renderAdminHistoryTab(bodyEl,"approved");
+          }catch(err){showToast(err?.message||"ההסרה לא הצליחה.");}
+        }));
+      }else{
+        modBar.append(button("אישור ושחזור לפרסום","mod-approve-btn",async ()=>{
+          try{
+            await CloudService.setItemStatus(item.itemType,item.id,"approved");
+            showToast("ההודעה אושרה ושוחזרה למקור שלה באתר.");
+            renderAdminHistoryTab(bodyEl,"rejected");
+          }catch(err){showToast(err?.message||"השחזור לא הצליח.");}
+        }));
+        if(st.isAdmin){
+          modBar.append(button("מחיקה לצמיתות","quiet-report-btn",async ()=>{
+            try{
+              await CloudService.deleteItemPermanently(item.itemType,item.id);
+              showToast("ההודעה נמחקה לצמיתות.");
+              renderAdminHistoryTab(bodyEl,"rejected");
+            }catch(err){showToast(err?.message||"המחיקה לא הצליחה.");}
+          }));
+        }
+      }
+      card.append(modBar);
+      bodyEl.append(card);
+    }
+  }catch(err){
+    bodyEl.replaceChildren(node("p","empty",err?.message||"לא ניתן לטעון את היסטוריית האישורים."));
   }
 }
 
@@ -5096,7 +5357,7 @@ function renderDiscussionsTab(panel){
     if(qBlock)card.append(qBlock);
     card.append(
       renderFormattedBody(e),
-      renderAuthorMeta(e.authorName||e.author,e.authorUid,e.authorRank,e.source)
+      renderAuthorMeta(e.authorName||e.author,e.authorUid,e.authorRank,"",e)
     );
 
     // 2-tier Question Reactions: "מצטרף לקושיה" (quiet) & "צריך עיון גדול" (gold)
@@ -5135,7 +5396,7 @@ function renderDiscussionsTab(panel){
         if(rQuote)reply.append(rQuote);
         reply.append(
           renderFormattedBody(r),
-          renderAuthorMeta(r.authorName||r.author,r.authorUid,r.authorRank,r.source)
+          renderAuthorMeta(r.authorName||r.author,r.authorUid,r.authorRank,"",r)
         );
 
         const rFoot=node("div","reply-footer");
@@ -5148,7 +5409,13 @@ function renderDiscussionsTab(panel){
           );
           rFoot.append(rReacts);
         }
-        rFoot.append(button("דיווח","quiet-report-btn",()=>openReportDialog("תשובה ("+refName(active)+")",{type:"reply",entryId:e.id,replyId:r.id})));
+        const rTools=node("div","reply-footer-tools");
+        const canEditReply=st.signedIn&&(r.authorUid===st.user?.uid||st.isAdmin);
+        if(canEditReply){
+          rTools.append(button("עריכה","text-btn",()=>editNote("editReply",r)));
+        }
+        rTools.append(button("דיווח","quiet-report-btn",()=>openReportDialog("תשובה ("+refName(active)+")",{type:"reply",entryId:e.id,replyId:r.id})));
+        rFoot.append(rTools);
         reply.append(rFoot);
         if(rPending)renderInlineModerationControls(reply,"reply",r.id);
         card.append(reply);
@@ -5241,7 +5508,7 @@ function renderChidushimTab(panel){
     if(eQuote)card.append(eQuote);
     card.append(
       renderFormattedBody(e),
-      renderAuthorMeta(e.authorName||e.author,e.authorUid,e.authorRank,e.source)
+      renderAuthorMeta(e.authorName||e.author,e.authorUid,e.authorRank,"",e)
     );
 
     // Quick reaction button matching the entry type ("חידוש יפה" / "מאמר יפה")
@@ -5271,9 +5538,15 @@ function renderChidushimTab(panel){
       reply.append(renderFormattedBody(r));
       const rFoot=node("div","reply-footer");
       rFoot.append(
-        renderAuthorMeta(r.authorName||r.author,r.authorUid,r.authorRank,r.source),
-        button("דיווח","quiet-report-btn",()=>openReportDialog("תגובה ("+refName(active)+")",{type:"reply",entryId:e.id,replyId:r.id}))
+        renderAuthorMeta(r.authorName||r.author,r.authorUid,r.authorRank,"",r)
       );
+      const rTools=node("div","reply-footer-tools");
+      const canEditReply=st.signedIn&&(r.authorUid===st.user?.uid||st.isAdmin);
+      if(canEditReply){
+        rTools.append(button("עריכה","text-btn",()=>editNote("editReply",r)));
+      }
+      rTools.append(button("דיווח","quiet-report-btn",()=>openReportDialog("תגובה ("+refName(active)+")",{type:"reply",entryId:e.id,replyId:r.id})));
+      rFoot.append(rTools);
       reply.append(rFoot);
       if(rPending)renderInlineModerationControls(reply,"reply",r.id);
       card.append(reply);
@@ -5494,7 +5767,7 @@ function renderPrivateNotesTab(panel,info){
     bodyEl.textContent=stripEmojis(saved.text||"");
     linkifyTorahReferences(bodyEl);
     const foot=node("div","private-note-foot");
-    const timeStr=saved.updatedAt?("עודכן "+formatRelativeHebrewTime(saved.updatedAt)):"נשמר בענן";
+    const noteTs=renderPostTimestamps(saved)||node("span","meta","נשמר בענן");
     const acts=node("div","private-note-actions");
     acts.append(
       button("עריכה","outline",()=>renderEditorView(saved.text||"")),
@@ -5506,7 +5779,7 @@ function renderPrivateNotesTab(panel,info){
         }catch(err){showToast(err?.message||"המחיקה לא הצליחה.");}
       })
     );
-    foot.append(node("span","meta",timeStr),acts);
+    foot.append(noteTs,acts);
     card.append(bodyEl,foot);
     box.replaceChildren(head,card);
   };
@@ -5595,31 +5868,46 @@ function openEditorWithRules(mode,e=null,prefill=null){
 }
 
 function editNote(mode,e=null,prefill=null){
+  const isEditingExisting=(mode==="edit"||mode==="editReply");
   editing={mode,e,key:currentKey(),kind:panelTab};
-  $("editTitle").textContent=mode==="reply"?(panelTab==="q"?"הוספת תשובה":"הוספת תגובה"):mode==="edit"?"עריכת רשומה":panelTab==="q"?"שאלה חדשה":"הוספת חידוש או מאמר";
+  savedEditorRange=null;
+  $("editTitle").textContent=mode==="reply"
+    ? (panelTab==="q"?"הוספת תשובה":"הוספת תגובה")
+    : mode==="editReply"
+      ? (panelTab==="q"?"עריכת תשובה":"עריכת תגובה")
+      : mode==="edit"
+        ? (panelTab==="q"?"עריכת שאלה":"עריכת חידוש / מאמר")
+        : panelTab==="q"?"שאלה חדשה":"הוספת חידוש או מאמר";
   const editorDlg=$("editor");
   if(editorDlg){
-    editorDlg.classList.toggle("editor-wide",panelTab==="h"&&mode!=="reply");
+    editorDlg.classList.toggle("editor-wide",panelTab==="h"&&mode!=="reply"&&mode!=="editReply");
   }
 
   const richBox=$("editRichText");
-  if(mode==="edit"){
-    editorFormat={
-      font:ALLOWED_FONTS.has(e.format?.font)?e.format.font:"normal",
-      size:2
-    };
+  editorFormat={font:"normal",size:2};
+  if(isEditingExisting&&e){
     editorQuote=e.quote?{text:stripEmojis(e.quote.text),author:stripEmojis(e.quote.author||"")}:null;
     if(richBox){
       richBox.replaceChildren();
+      const legacyFont=ALLOWED_FONTS.has(e.format?.font)?e.format.font:"normal";
+      const hasInlineFonts=typeof e.html==="string"&&/class=["'][^"']*\bff-(?:normal|handwriting|stam|rashi)\b/.test(e.html);
+      const frag=document.createDocumentFragment();
       if(e.html){
         const tmp=document.createElement("div");tmp.innerHTML=e.html;
-        richBox.append(sanitizeDomToSafeFragment(tmp));
+        frag.append(sanitizeDomToSafeFragment(tmp));
       }else{
-        richBox.textContent=stripEmojis(e.text||"");
+        frag.append(document.createTextNode(stripEmojis(e.text||"")));
+      }
+      if(!hasInlineFonts&&legacyFont!=="normal"){
+        const wrap=document.createElement("span");
+        wrap.className="ff-"+legacyFont;
+        wrap.append(frag);
+        richBox.append(wrap);
+      }else{
+        richBox.append(frag);
       }
     }
   }else{
-    editorFormat={font:"normal",size:2};
     editorQuote=prefill?.quote?{text:stripEmojis(prefill.quote.text),author:stripEmojis(prefill.quote.author||"")}:null;
     if(richBox){
       richBox.replaceChildren();
@@ -5630,12 +5918,17 @@ function editNote(mode,e=null,prefill=null){
   updateEditorQuoteUI();
 
   const st=getAuth();
-  const defaultAuthor=getPublicLearnerName(st.profile,localProfile()||"לומד");
-  $("editAuthor").value=stripEmojis(mode==="edit"?(e.authorName||e.author||defaultAuthor):defaultAuthor);
-  $("editSource").value=stripEmojis(mode==="edit"?e.source||"":(prefill?.source||""));
+  const realUserName=getPublicLearnerName(st.profile,localProfile()||"לומד");
+  const publishAsEl=$("editPublishAs");
+  if(publishAsEl){
+    const displayAs=(isEditingExisting&&e?.authorUid&&e.authorUid!==st.user?.uid)
+      ? stripEmojis(e.authorName||realUserName)
+      : realUserName;
+    publishAsEl.textContent="יפורסם בשם: "+displayAs;
+  }
 
   const subWrap=$("editSubKindWrap");
-  const showSub=(panelTab==="h"&&mode!=="reply");
+  const showSub=(panelTab==="h"&&mode!=="reply"&&mode!=="editReply");
   if(subWrap){
     subWrap.hidden=!showSub;
     if(showSub){
@@ -5676,12 +5969,11 @@ $("editForm").onsubmit=async ev=>{
     chapter:active?.chapter||1,
     verse:active?.verse||1,
     kind,
-    subKind:(kind==="h"&&mode!=="reply")?(subChecked?subChecked.value:"chidush"):"",
+    subKind:(kind==="h"&&mode!=="reply"&&mode!=="editReply")?(subChecked?subChecked.value:"chidush"):"",
     text,
     html,
-    format:{font:editorFormat.font,size:2},
-    author:stripEmojis($("editAuthor").value).trim()||getPublicLearnerName(st.profile),
-    source:stripEmojis($("editSource").value).trim(),
+    format:{font:"normal",size:2},
+    existingAuthorUid:e?.authorUid||"",
     quote:(editorQuote&&editorQuote.text)?{text:stripEmojis(editorQuote.text),author:stripEmojis(editorQuote.author||"")}:null
   };
 
@@ -5691,6 +5983,9 @@ $("editForm").onsubmit=async ev=>{
     if(mode==="edit"){
       await CloudService.updateEntryContent(e.id,payload);
       showToast("הרשומה עודכנה.");
+    }else if(mode==="editReply"){
+      await CloudService.updateReplyContent(e.id,payload);
+      showToast(kind==="q"?"התשובה עודכנה.":"התגובה עודכנה.");
     }else if(mode==="reply"){
       const res=await CloudService.createReply(e,payload);
       if(e.id)revealedQuestions.add(e.id);
@@ -5828,8 +6123,7 @@ $("quoteAskBtn")?.addEventListener("click",()=>{
   qFilter="regular";
   updatePanel();
   openEditorWithRules("new",null,{
-    quote:{text:stripEmojis(quote),author:shortAuthor},
-    source:(shortAuthor?shortAuthor+" · ":"")+refName(active)
+    quote:{text:stripEmojis(quote),author:shortAuthor}
   });
 });
 
@@ -5838,13 +6132,13 @@ $("removeEditQuote")?.addEventListener("click",()=>{
   editorQuote=null;
   updateEditorQuoteUI();
 });
+$("editFont")?.addEventListener("mousedown",()=>captureEditorSelection());
+$("editFont")?.addEventListener("focus",()=>captureEditorSelection());
 $("editFont")?.addEventListener("change",ev=>{
   const val=ev.target.value;
   if(ALLOWED_FONTS.has(val)){
-    editorFormat.font=val;
-    applyEditorFormatClasses();
+    applyInlineFontFamily(val);
   }
-  $("editRichText")?.focus();
 });
 $("fmtIncSize")?.addEventListener("mousedown",ev=>ev.preventDefault());
 $("fmtIncSize")?.addEventListener("click",()=>{
@@ -5935,7 +6229,7 @@ if(richEditorEl){
   });
 }
 
-for(const inputId of ["editAuthor","editSource","reportText","profileName"]){
+for(const inputId of ["reportText","profileName"]){
   const el=$(inputId);
   if(!el)continue;
   el.addEventListener("input",()=>{
@@ -6040,7 +6334,7 @@ if(typeof CloudService!=="undefined"){
   CloudService.onPendingChange(data=>{
     pendingModData=data;
     renderAuthBar();
-    if($("adminDialog")?.open&&(adminActiveTab==="pending"||adminActiveTab==="names")){
+    if($("adminDialog")?.open&&(adminActiveTab==="names"||(adminActiveTab==="pending"&&adminModSubTab==="pending"))){
       renderAdminDialogContent();
     }
   });

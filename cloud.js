@@ -42,8 +42,8 @@ const CloudService = (() => {
   const profileCache = new Map();
   let unitState = {
     unitKey: "",
-    entriesMap: new Map(),   // id -> entry doc
-    repliesMap: new Map(),   // id -> reply doc
+    entriesByTag: new Map(), // tag -> Map(id -> entry doc)
+    repliesByTag: new Map(), // tag -> Map(id -> reply doc)
     loaded: false,
     onChange: null
   };
@@ -325,6 +325,9 @@ const CloudService = (() => {
         if (nowMod !== prevMod || nowAdmin !== prevAdmin) {
           if (nowMod) startModerationWatchers();
           else stopModerationWatchers();
+          if (unitState.unitKey && unitState.onChange) {
+            subscribeUnit(unitState.unitKey, unitState.onChange);
+          }
         }
         notifyAuth();
       }, () => {});
@@ -429,14 +432,31 @@ const CloudService = (() => {
     unitUnsubs = [];
   }
 
+  function mergeTaggedMaps(byTagMap) {
+    const merged = new Map();
+    for (const [tag, subMap] of byTagMap.entries()) {
+      for (const [id, doc] of subMap.entries()) {
+        const prev = merged.get(id);
+        // Prefer approved snapshot if both approved & mine listeners report the same doc
+        if (!prev || doc.status === "approved" || tag === "mod") {
+          merged.set(id, doc);
+        }
+      }
+    }
+    return merged;
+  }
+
   function emitUnitChange() {
     if (!unitState.onChange) return;
-    const entries = [...unitState.entriesMap.values()]
+    const entriesMerged = mergeTaggedMaps(unitState.entriesByTag);
+    const repliesMerged = mergeTaggedMaps(unitState.repliesByTag);
+
+    const entries = [...entriesMerged.values()]
       .filter(e => e.status !== "rejected")
       .sort((a, b) => tsMillis(a.createdAt) - tsMillis(b.createdAt));
 
     const repliesByEntry = new Map();
-    for (const r of unitState.repliesMap.values()) {
+    for (const r of repliesMerged.values()) {
       if (r.status === "rejected") continue;
       if (!repliesByEntry.has(r.entryId)) repliesByEntry.set(r.entryId, []);
       repliesByEntry.get(r.entryId).push(r);
@@ -457,8 +477,8 @@ const CloudService = (() => {
     clearUnitListeners();
     unitState = {
       unitKey,
-      entriesMap: new Map(),
-      repliesMap: new Map(),
+      entriesByTag: new Map(),
+      repliesByTag: new Map(),
       loaded: false,
       onChange
     };
@@ -469,25 +489,19 @@ const CloudService = (() => {
     }
 
     const st = getAuthState();
-    const attachQuery = (query, targetMap, sourceTag) => {
-      const seenByTag = new Set();
+    const attachQuery = (query, targetByTag, sourceTag) => {
       const unsub = query.onSnapshot(snap => {
-        const nextIds = new Set();
+        const nextMap = new Map();
         snap.forEach(doc => {
-          nextIds.add(doc.id);
-          targetMap.set(doc.id, { id: doc.id, ...doc.data(), _tag: sourceTag });
+          nextMap.set(doc.id, { id: doc.id, ...doc.data() });
         });
-        for (const oldId of seenByTag) {
-          if (!nextIds.has(oldId)) {
-            const cur = targetMap.get(oldId);
-            if (cur && cur._tag === sourceTag) targetMap.delete(oldId);
-          }
-        }
-        seenByTag.clear();
-        for (const id of nextIds) seenByTag.add(id);
+        targetByTag.set(sourceTag, nextMap);
         unitState.loaded = true;
         emitUnitChange();
-      }, () => {
+      }, err => {
+        if (typeof console !== "undefined" && console.warn) {
+          console.warn("Firestore unit listener warning (" + sourceTag + "):", err?.code || err?.message || err);
+        }
         unitState.loaded = true;
         emitUnitChange();
       });
@@ -496,30 +510,30 @@ const CloudService = (() => {
 
     if (st.isModerator) {
       // Moderators & Admin see ALL entries & replies on this unit (approved + pending)
-      attachQuery(db.collection("entries").where("unitKey", "==", unitKey), unitState.entriesMap, "mod");
-      attachQuery(db.collection("replies").where("unitKey", "==", unitKey), unitState.repliesMap, "mod");
+      attachQuery(db.collection("entries").where("unitKey", "==", unitKey), unitState.entriesByTag, "mod");
+      attachQuery(db.collection("replies").where("unitKey", "==", unitKey), unitState.repliesByTag, "mod");
     } else {
       // Guests & regular learners ALWAYS get all approved entries & replies
       attachQuery(
         db.collection("entries").where("unitKey", "==", unitKey).where("status", "==", "approved"),
-        unitState.entriesMap,
+        unitState.entriesByTag,
         "approved"
       );
       attachQuery(
         db.collection("replies").where("unitKey", "==", unitKey).where("status", "==", "approved"),
-        unitState.repliesMap,
+        unitState.repliesByTag,
         "approved"
       );
       // Signed-in regular learner ALSO sees their own pending entries & replies!
       if (st.signedIn && st.user?.uid) {
         attachQuery(
           db.collection("entries").where("unitKey", "==", unitKey).where("authorUid", "==", st.user.uid),
-          unitState.entriesMap,
+          unitState.entriesByTag,
           "mine"
         );
         attachQuery(
           db.collection("replies").where("unitKey", "==", unitKey).where("authorUid", "==", st.user.uid),
-          unitState.repliesMap,
+          unitState.repliesByTag,
           "mine"
         );
       }
@@ -834,17 +848,32 @@ const CloudService = (() => {
   }
 
   /* ---------- Create / Edit Entries & Replies ---------- */
+  function parseUnitCoords(unitKey, fallback = {}) {
+    const parts = String(unitKey || "").split(":");
+    const partId = fallback.partId || parts[0] || "";
+    const chapter = Number(fallback.chapter) || Number(parts[1]) || 1;
+    const verse = Number(fallback.verse) || Number(parts[2]) || 1;
+    const normalizedKey = (partId && chapter && verse) ? (partId + ":" + chapter + ":" + verse) : String(unitKey || "").trim();
+    return { unitKey: normalizedKey, partId, chapter, verse };
+  }
+
   async function createEntry(payload) {
     const st = getAuthState();
     if (!isReady() || !st.signedIn) throw new Error("יש להתחבר עם גוגל כדי לפרסם.");
 
+    const coords = parseUnitCoords(payload.unitKey, payload);
+    if (!coords.unitKey || !coords.partId) {
+      throw new Error("לא ניתן לשמור ללא מקור פתוח. בחרו פסוק או שורה ונסו שוב.");
+    }
+
     const status = st.canAutoPublish ? "approved" : "pending";
+    const nowTs = firebase.firestore.FieldValue.serverTimestamp();
     const docData = {
-      unitKey: payload.unitKey,
+      unitKey: coords.unitKey,
       refLabel: payload.refLabel || "",
-      partId: payload.partId || "",
-      chapter: Number(payload.chapter) || 1,
-      verse: Number(payload.verse) || 1,
+      partId: coords.partId,
+      chapter: coords.chapter,
+      verse: coords.verse,
       kind: payload.kind === "h" ? "h" : "q",
       subKind: payload.kind === "h" ? (payload.subKind === "article" ? "article" : "chidush") : "",
       status,
@@ -856,14 +885,18 @@ const CloudService = (() => {
       format: payload.format || { font: "normal", size: 2 },
       quote: payload.quote || null,
       authorUid: st.user.uid,
-      authorName: cleanName(payload.author || getPublicName(st.profile)),
+      authorName: getPublicName(st.profile),
       authorRank: st.rankId || "mevakesh",
-      source: payload.source || "",
+      source: "",
       reactions: {},
       reactionUsers: {},
-      createdAt: firebase.firestore.FieldValue.serverTimestamp(),
-      updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+      createdAt: nowTs,
+      updatedAt: nowTs
     };
+    if (status === "approved") {
+      docData.approvedAt = nowTs;
+      docData.approvedBy = st.user.uid;
+    }
 
     const ref = await db.collection("entries").add(docData);
     // Update learner stats
@@ -890,29 +923,63 @@ const CloudService = (() => {
   async function updateEntryContent(entryId, payload) {
     const st = getAuthState();
     if (!isReady() || !st.signedIn) throw new Error("יש להתחבר עם גוגל.");
+    const nowTs = firebase.firestore.FieldValue.serverTimestamp();
     const patch = {
       text: payload.text,
       html: payload.html || "",
       format: payload.format || { font: "normal", size: 2 },
-      authorName: cleanName(payload.author || getPublicName(st.profile)),
-      source: payload.source || "",
       quote: payload.quote || null,
-      updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+      editedAt: nowTs,
+      updatedAt: nowTs
     };
+    if (!payload.existingAuthorUid || payload.existingAuthorUid === st.user.uid) {
+      patch.authorName = getPublicName(st.profile);
+    }
     if (payload.kind === "h" && payload.subKind) {
       patch.subKind = payload.subKind === "article" ? "article" : "chidush";
     }
     await db.collection("entries").doc(entryId).update(patch);
   }
 
+  async function updateReplyContent(replyId, payload) {
+    const st = getAuthState();
+    if (!isReady() || !st.signedIn) throw new Error("יש להתחבר עם גוגל.");
+    const nowTs = firebase.firestore.FieldValue.serverTimestamp();
+    const patch = {
+      text: payload.text,
+      html: payload.html || "",
+      format: payload.format || { font: "normal", size: 2 },
+      quote: payload.quote || null,
+      editedAt: nowTs,
+      updatedAt: nowTs
+    };
+    if (!payload.existingAuthorUid || payload.existingAuthorUid === st.user.uid) {
+      patch.authorName = getPublicName(st.profile);
+    }
+    await db.collection("replies").doc(replyId).update(patch);
+  }
+
   async function createReply(parentEntry, payload) {
     const st = getAuthState();
     if (!isReady() || !st.signedIn) throw new Error("יש להתחבר עם גוגל כדי להוסיף תשובה או תגובה.");
 
+    const coords = parseUnitCoords(parentEntry.unitKey || payload.unitKey, {
+      partId: parentEntry.partId || payload.partId,
+      chapter: parentEntry.chapter || payload.chapter,
+      verse: parentEntry.verse || payload.verse
+    });
+    if (!coords.unitKey || !coords.partId) {
+      throw new Error("לא ניתן לשמור תגובה ללא מקור פתוח.");
+    }
+
     const status = st.canAutoPublish ? "approved" : "pending";
+    const nowTs = firebase.firestore.FieldValue.serverTimestamp();
     const docData = {
       entryId: parentEntry.id,
-      unitKey: parentEntry.unitKey || payload.unitKey,
+      unitKey: coords.unitKey,
+      partId: coords.partId,
+      chapter: coords.chapter,
+      verse: coords.verse,
       refLabel: parentEntry.refLabel || payload.refLabel || "",
       parentKind: parentEntry.kind || "q",
       parentAuthorUid: parentEntry.authorUid || "",
@@ -923,14 +990,18 @@ const CloudService = (() => {
       format: payload.format || { font: "normal", size: 2 },
       quote: payload.quote || null,
       authorUid: st.user.uid,
-      authorName: cleanName(payload.author || getPublicName(st.profile)),
+      authorName: getPublicName(st.profile),
       authorRank: st.rankId || "mevakesh",
-      source: payload.source || "",
+      source: "",
       reactions: {},
       reactionUsers: {},
-      createdAt: firebase.firestore.FieldValue.serverTimestamp(),
-      updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+      createdAt: nowTs,
+      updatedAt: nowTs
     };
+    if (status === "approved") {
+      docData.approvedAt = nowTs;
+      docData.approvedBy = st.user.uid;
+    }
 
     const ref = await db.collection("replies").add(docData);
     await bumpOwnStat("messages", 1);
@@ -1047,7 +1118,7 @@ const CloudService = (() => {
     return { turnedOn, resolvedTzarich };
   }
 
-  /* ---------- Moderation: Approve / Reject Pending Items ---------- */
+  /* ---------- Moderation: Approve / Reject Pending Items & Moderation History ---------- */
   async function setItemStatus(itemType, docId, newStatus) {
     const st = getAuthState();
     if (!isReady() || !st.isModerator) {
@@ -1061,11 +1132,34 @@ const CloudService = (() => {
       if (snap.exists) docData = snap.data() || null;
     } catch {}
 
-    await docRef.update({
+    const nowTs = firebase.firestore.FieldValue.serverTimestamp();
+    const patch = {
       status: newStatus,
       moderatedBy: st.user.uid,
-      updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-    });
+      updatedAt: nowTs
+    };
+    // תיקון אוטומטי של שדות מיקום חסרים (למשל ברשומות ישנות) כדי שההודעה תמיד תופיע מיד במקור שלה
+    if (docData) {
+      const coords = parseUnitCoords(docData.unitKey, docData);
+      if (coords.unitKey && docData.unitKey !== coords.unitKey) patch.unitKey = coords.unitKey;
+      if (coords.partId && !docData.partId) patch.partId = coords.partId;
+      if (coords.chapter && !docData.chapter) patch.chapter = coords.chapter;
+      if (coords.verse && !docData.verse) patch.verse = coords.verse;
+    }
+    if (newStatus === "approved") {
+      patch.approvedAt = nowTs;
+      patch.approvedBy = st.user.uid;
+    } else if (newStatus === "rejected") {
+      patch.rejectedAt = nowTs;
+      patch.rejectedBy = st.user.uid;
+    }
+
+    await docRef.update(patch);
+
+    // רענון מיידי של המקור הפתוח כרגע אם ההודעה שייכת אליו
+    if (docData?.unitKey && unitState.unitKey === docData.unitKey && unitState.onChange) {
+      subscribeUnit(unitState.unitKey, unitState.onChange);
+    }
 
     if (docData?.authorUid && docData.authorUid !== st.user.uid) {
       const isApproved = newStatus === "approved";
@@ -1087,6 +1181,39 @@ const CloudService = (() => {
         targetId: docId
       });
     }
+  }
+
+  async function fetchModerationHistory(status) {
+    const st = getAuthState();
+    if (!isReady() || !st.isModerator) return [];
+    const targetStatus = status === "rejected" ? "rejected" : "approved";
+    const [eSnap, rSnap] = await Promise.all([
+      db.collection("entries").where("status", "==", targetStatus).limit(120).get().catch(() => null),
+      db.collection("replies").where("status", "==", targetStatus).limit(120).get().catch(() => null)
+    ]);
+    const list = [];
+    if (eSnap) {
+      eSnap.forEach(doc => list.push({ id: doc.id, itemType: "entry", ...doc.data() }));
+    }
+    if (rSnap) {
+      rSnap.forEach(doc => list.push({ id: doc.id, itemType: "reply", ...doc.data() }));
+    }
+    const timeKey = targetStatus === "approved" ? "approvedAt" : "rejectedAt";
+    list.sort((a, b) => {
+      const ta = tsMillis(a[timeKey] || a.updatedAt || a.createdAt);
+      const tb = tsMillis(b[timeKey] || b.updatedAt || b.createdAt);
+      return tb - ta;
+    });
+    return list;
+  }
+
+  async function deleteItemPermanently(itemType, docId) {
+    const st = getAuthState();
+    if (!isReady() || !st.isAdmin) {
+      throw new Error("מחיקה לצמיתות זמינה למנהל בית המדרש בלבד.");
+    }
+    const col = itemType === "reply" ? "replies" : "entries";
+    await db.collection(col).doc(docId).delete();
   }
 
   /* ---------- Learner Profile, Initial Name Setup, Nickname & Admin User Management ---------- */
@@ -1410,6 +1537,8 @@ const CloudService = (() => {
       notifyPrivateNotes();
       return { deleted: true };
     }
+    const prev = privateNotesMap.get(docId);
+    const nowTs = firebase.firestore.FieldValue.serverTimestamp();
     const payload = {
       sourceKey,
       text: cleanText,
@@ -1417,10 +1546,24 @@ const CloudService = (() => {
       partId: meta.partId || "",
       chapter: Number(meta.chapter) || 1,
       verse: Number(meta.verse) || 1,
-      updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+      updatedAt: nowTs
     };
+    if (prev && prev.text) {
+      payload.editedAt = nowTs;
+      if (!prev.createdAt) payload.createdAt = prev.updatedAt || nowTs;
+    } else {
+      payload.createdAt = nowTs;
+    }
     await ref.set(payload, { merge: true });
-    privateNotesMap.set(docId, { id: docId, ...payload });
+    const localNow = Date.now();
+    privateNotesMap.set(docId, {
+      id: docId,
+      ...(prev || {}),
+      ...payload,
+      createdAt: prev?.createdAt || localNow,
+      editedAt: prev?.text ? localNow : null,
+      updatedAt: localNow
+    });
     notifyPrivateNotes();
     return { saved: true };
   }
@@ -1665,10 +1808,13 @@ const CloudService = (() => {
     subscribeUnit,
     createEntry,
     updateEntryContent,
+    updateReplyContent,
     createReply,
     moveEntryToTzarich,
     toggleReaction,
     setItemStatus,
+    fetchModerationHistory,
+    deleteItemPermanently,
     fetchUserProfile,
     getPublicName,
     completeInitialNameSetup,

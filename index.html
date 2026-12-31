@@ -58,7 +58,7 @@
         <span class="editor-field-label">תוכן</span>
         <div class="format-toolbar" role="toolbar" aria-label="סרגל גופנים ועיצוב">
           <select id="editFont" class="format-select" aria-label="בחירת גופן">
-            <option value="normal">רגיל</option>
+            <option value="normal">גופן רגיל</option>
             <option value="handwriting">כתב יד</option>
             <option value="stam">ספר תורה</option>
             <option value="rashi">כתב רש״י</option>
@@ -73,9 +73,8 @@
         </div>
         <div id="editRichText" class="rich-editor font-normal" contenteditable="true" role="textbox" aria-multiline="true" aria-label="תוכן" data-placeholder="כתבו כאן..."></div>
       </div>
-      <label>שם הכותב<input id="editAuthor" placeholder="שם או כינוי"></label>
-      <label>מראה מקום, אם יש<input id="editSource" placeholder="למשל רש״י לבראשית א׳, א׳"></label>
-      <p class="form-note">הרשומה נשמרת בענן (ללא אימוג׳ים).</p>
+      <p id="editPublishAs" class="form-note publish-as-note"></p>
+      <p class="form-note">הרשומה נשמרת בענן על המקור הנוכחי (ללא אימוג׳ים).</p>
       <button class="primary" type="submit">שמירה</button>
     </form>
   </dialog>
