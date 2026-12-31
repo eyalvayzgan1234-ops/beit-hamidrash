@@ -1817,28 +1817,56 @@ button:disabled {
 .spoiler-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  font-size: 12.5px;
+  justify-content: center;
+  gap: 6px;
+  font-size: 13px;
   font-weight: 600;
-  color: var(--muted);
+  line-height: 1.25;
+  color: var(--primary);
   cursor: pointer;
-  padding: 4px 10px;
-  border-radius: 18px;
-  border: 1px solid var(--line);
+  padding: 6px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
   background: var(--paper);
+  white-space: nowrap;
+  flex-shrink: 0;
   user-select: none;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+
+.spoiler-toggle svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex-shrink: 0;
 }
 
 .spoiler-toggle:hover {
   border-color: var(--primary);
-  color: var(--primary);
+  background: var(--soft);
 }
 
-.spoiler-toggle input {
-  width: 15px;
-  height: 15px;
-  margin: 0;
-  accent-color: var(--primary);
+.spoiler-toggle.is-hidden-state {
+  background: var(--gold-soft);
+  border-color: var(--gold);
+  color: #7D5A1C;
+  font-weight: 700;
+}
+
+:root[data-theme="night"] .spoiler-toggle {
+  background: var(--soft);
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+:root[data-theme="night"] .spoiler-toggle.is-hidden-state {
+  background: var(--gold-soft);
+  border-color: var(--gold);
+  color: var(--gold-light);
 }
 
 .reveal-replies-btn {
@@ -6014,6 +6042,196 @@ dialog.chat-dialog[open] {
     font-size: 14.2px;
     margin: 10px 0 14px;
   }
+}
+
+/* ===================================================
+   TZURAT HADAF ("כצורת הדף") IN READING MODE (WIDE SCREENS)
+   =================================================== */
+.read-layout.reading-mode.tzurat-hadaf {
+  max-width: 1220px;
+}
+
+.read-layout.reading-mode.tzurat-hadaf #verseText {
+  display: none;
+}
+
+.tzurat-daf-sheet {
+  padding: 22px 24px 26px;
+  background: #FCF9F2;
+  color: var(--ink);
+  overflow-x: hidden;
+}
+
+.tzurat-daf-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 10px;
+  margin-bottom: 16px;
+  border-bottom: 2px double rgba(180, 138, 62, 0.55);
+  font-family: var(--font-verse);
+  color: var(--primary);
+}
+
+.tzurat-daf-tractate,
+.tzurat-daf-num {
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.tzurat-daf-center {
+  font-size: 21px;
+  font-weight: 700;
+  color: var(--gold);
+  letter-spacing: 0.02em;
+}
+
+.tzurat-upper-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.48fr) minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.tzurat-col {
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+
+.tzurat-rashi-col {
+  border-left: 1px solid rgba(180, 138, 62, 0.32);
+  padding-left: 14px;
+}
+
+.tzurat-tosafot-col {
+  border-right: 1px solid rgba(180, 138, 62, 0.32);
+  padding-right: 14px;
+}
+
+.tzurat-col-title {
+  font: 700 14px/1.2 var(--font-ui);
+  color: var(--gold);
+  text-align: center;
+  padding-bottom: 6px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid rgba(180, 138, 62, 0.3);
+}
+
+.tzurat-gemara-text {
+  font-family: var(--font-verse);
+  font-size: clamp(19px, 1.55vw, 22px);
+  line-height: 1.9;
+  text-align: justify;
+  color: var(--ink);
+}
+
+.tzurat-gemara-seg {
+  display: inline;
+  font: inherit;
+  color: inherit;
+  text-align: inherit;
+  padding: 1px 2px;
+  border-radius: 5px;
+  transition: background 0.13s;
+}
+
+.tzurat-gemara-seg:hover {
+  background: rgba(180, 138, 62, 0.18);
+}
+
+.tzurat-gemara-seg sup {
+  font-family: var(--font-ui);
+  font-size: 0.62em;
+  font-weight: 700;
+  color: var(--gold);
+  margin-left: 4px;
+}
+
+.tzurat-col-body,
+.tzurat-bottom-col {
+  font-family: var(--font-verse);
+  font-size: 14.5px;
+  line-height: 1.66;
+  text-align: justify;
+  color: var(--ink);
+}
+
+.tzurat-daf-sheet.use-rashi-font .tzurat-col-body,
+.tzurat-daf-sheet.use-rashi-font .tzurat-bottom-col {
+  font-family: "Noto Rashi Hebrew", "Frank Ruhl Libre", "David", serif;
+  font-size: 14.8px;
+  line-height: 1.72;
+}
+
+.tzurat-para {
+  margin: 0 0 8px;
+}
+
+.tzurat-para:last-child {
+  margin-bottom: 0;
+}
+
+.tzurat-loading,
+.tzurat-empty {
+  color: var(--muted);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  text-align: center;
+  margin: 12px 0;
+}
+
+.tzurat-bottom-wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 20px;
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(180, 138, 62, 0.32);
+}
+
+.tzurat-bottom-wrap[hidden] {
+  display: none !important;
+}
+
+.tzurat-bottom-rashi {
+  border-left: 1px solid rgba(180, 138, 62, 0.25);
+  padding-left: 14px;
+}
+
+.tzurat-sub-label {
+  font: 700 12.5px/1.2 var(--font-ui);
+  color: var(--gold);
+  margin-bottom: 8px;
+}
+
+/* Portrait mobile: automatically keep normal clean continuous Reading Mode */
+@media (max-width: 767px) {
+  .tzurat-desktop-only {
+    display: none !important;
+  }
+  .read-layout.reading-mode.tzurat-hadaf #verseText {
+    display: block;
+  }
+  .tzurat-daf-sheet {
+    display: none !important;
+  }
+}
+
+:root[data-theme="night"] .tzurat-daf-sheet {
+  background: #221D17;
+  color: var(--ink);
+}
+
+:root[data-theme="night"] .tzurat-daf-header {
+  color: var(--gold-light);
+  border-bottom-color: rgba(207, 162, 82, 0.45);
+}
+
+:root[data-theme="night"] .tzurat-gemara-text,
+:root[data-theme="night"] .tzurat-col-body,
+:root[data-theme="night"] .tzurat-bottom-col {
+  color: #F2EADB;
 }
 
 /* ===================================================

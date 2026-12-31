@@ -1461,15 +1461,35 @@ function togglePinItem(item){
   return true;
 }
 
-/* ---------- Reading Mode ("מצב קריאה" רציף עם מפרש קצר בלבד) ---------- */
+/* ---------- Reading Mode ("מצב קריאה" רציף + "כצורת הדף" בבבלי) ---------- */
 const READING_MODE_KEY="bm-reading-mode-v1";
+const TZURAT_HADAF_KEY="bm-tzurat-hadaf-v1";
+const TZURAT_RASHI_FONT_KEY="bm-tzurat-rashi-font-v1";
 let readingMode=false;
+let tzuratHadafMode=false;
+let tzuratRashiFont=true;
 try{readingMode=localStorage.getItem(READING_MODE_KEY)==="1";}catch{}
+try{tzuratHadafMode=localStorage.getItem(TZURAT_HADAF_KEY)==="1";}catch{}
+try{
+  const savedFont=localStorage.getItem(TZURAT_RASHI_FONT_KEY);
+  if(savedFont==="0")tzuratRashiFont=false;
+}catch{}
 let readingOpenVerse=0;
 let readingShortSeq=0;
+let tzuratRenderSeq=0;
 const readingShortCache=new Map();
+const tzuratPageCache=new Map();
 const shortBundleData=new Map();
 const shortBundlePromises=new Map();
+
+function setTzuratHadafMode(val){
+  tzuratHadafMode=Boolean(val);
+  try{localStorage.setItem(TZURAT_HADAF_KEY,tzuratHadafMode?"1":"0");}catch{}
+}
+function setTzuratRashiFont(val){
+  tzuratRashiFont=Boolean(val);
+  try{localStorage.setItem(TZURAT_RASHI_FONT_KEY,tzuratRashiFont?"1":"0");}catch{}
+}
 
 function registerShortBundle(_bundleName,map){
   if(!map||typeof map!=="object")return;
@@ -1701,6 +1721,233 @@ function renderReadingInlineBox(info,vNum){
   }).catch(()=>{
     if(seq!==readingShortSeq||!readingMode)return;
     body.replaceChildren(node("p","reading-inline-status","לא ניתן לטעון כרגע את "+target.label+"."));
+  });
+}
+
+async function fetchBavliDafRashiAndTosafot(info){
+  const cacheKey=info.part.id+":"+info.chapter;
+  if(tzuratPageCache.has(cacheKey))return tzuratPageCache.get(cacheKey);
+
+  const flattenParas=arr=>{
+    const out=[];
+    for(const item of (arr||[])){
+      if(!item)continue;
+      if(typeof item==="string"){
+        const t=item.trim();
+        if(t)out.push({text:t,dhEnd:0});
+      }else if(item.text){
+        out.push({text:String(item.text).trim(),dhEnd:item.dhEnd||item.explicitDhEnd||0});
+      }
+    }
+    return out;
+  };
+
+  let rashi=[];
+  let tosafot=[];
+
+  // 1. רש״י מיידי מתוך חבילת short המוטמעת באפליקציה
+  const bundled=await loadShortBundleForPart(info.part.id).catch(()=>null);
+  if(bundled?.data?.[info.chapter-1]){
+    const row=bundled.data[info.chapter-1];
+    if(bundled.mode==="page"){
+      rashi=flattenParas(row);
+    }else if(Array.isArray(row)){
+      for(const slot of row){
+        if(Array.isArray(slot))rashi.push(...flattenParas(slot));
+        else if(slot)rashi.push(...flattenParas([slot]));
+      }
+    }
+  }
+
+  // 2. אם יש קובץ מקומי בזיכרון — שולפים ממנו גם תוספות (וגם רש״י אם חסר)
+  const localChunk=corpusCache.get(info.part.id);
+  if(localChunk?.comments?.length){
+    for(const c of localChunk.comments){
+      const t=String(c.meta?.title||"");
+      const row=c.data?.[info.chapter-1];
+      if(!row)continue;
+      const collectRow=()=>{
+        const list=[];
+        if(c.mode==="page"){list.push(...flattenParas(row));}
+        else if(Array.isArray(row)){
+          for(const slot of row)list.push(...flattenParas(Array.isArray(slot)?slot:[slot]));
+        }
+        return list;
+      };
+      if(!rashi.length&&/^רש["״]י/.test(t))rashi=collectRow();
+      if(!tosafot.length&&/^תוספות(?:\s|$)/.test(t)&&!/יום טוב|הרא״ש|ישנים|שאנץ|רי״ד|רבי עקיבא/.test(t)){
+        tosafot=collectRow();
+      }
+    }
+  }
+
+  // 3. השלמת רש״י / תוספות ישירות מספריא (טקסט קל בלבד — ללא תמונות סרוקות!)
+  if(typeof SefariaService!=="undefined"&&(!rashi.length||!tosafot.length)){
+    const dafStr=SefariaService.parseHebrewDaf(info.part.labels?.[info.chapter-1])
+      || (Math.floor((info.chapter-1)/2)+2+((info.chapter-1)%2===0?"a":"b"));
+    const fetchWholeDafCommentary=async prefix=>{
+      const ref=prefix+info.part.id.replace(/\s+/g,"_")+"."+dafStr;
+      try{
+        const res=await fetch("https://www.sefaria.org/api/v3/texts/"+encodeURIComponent(ref)+"?version=hebrew",{headers:{"Accept":"application/json"}});
+        if(!res.ok)return [];
+        const data=await res.json();
+        const ver=(data.versions||[]).find(v=>v.language==="he"||v.actualLanguage==="he")||data.versions?.[0];
+        if(!ver||ver.text==null)return [];
+        const paras=[];
+        const walk=x=>{
+          if(x==null)return;
+          if(Array.isArray(x))x.forEach(walk);
+          else{
+            const p=SefariaService.parseRichParagraph(x);
+            if(p.text)paras.push({text:p.text,dhEnd:p.explicitDhEnd||0});
+          }
+        };
+        walk(ver.text);
+        return paras;
+      }catch{return [];}
+    };
+    const [rashiNet,tosNet]=await Promise.all([
+      rashi.length?Promise.resolve(rashi):fetchWholeDafCommentary("Rashi_on_"),
+      tosafot.length?Promise.resolve(tosafot):fetchWholeDafCommentary("Tosafot_on_")
+    ]);
+    if(!rashi.length)rashi=rashiNet;
+    if(!tosafot.length)tosafot=tosNet;
+  }
+
+  const result={rashi,tosafot};
+  if(rashi.length||tosafot.length)tzuratPageCache.set(cacheKey,result);
+  return result;
+}
+
+function splitCommentaryForTzuratWrap(paragraphs,sideCharBudget){
+  const side=[],bottom=[];
+  let used=0;
+  for(const p of (paragraphs||[])){
+    const len=(p.text||"").length;
+    if(!side.length||used+len<=sideCharBudget){
+      side.push(p);
+      used+=len;
+    }else{
+      bottom.push(p);
+    }
+  }
+  return {side,bottom};
+}
+
+function appendTzuratParagraphs(container,paragraphs){
+  if(!paragraphs.length){
+    container.append(node("p","tzurat-empty","אין קטעים נוספים בעמוד זה."));
+    return;
+  }
+  for(const p of paragraphs){
+    const el=typeof SefariaService!=="undefined"
+      ? SefariaService.buildParagraphElement(p.text,p.dhEnd||0,true)
+      : node("p","commentary-text",p.text);
+    el.className="tzurat-para";
+    container.append(el);
+  }
+}
+
+function renderTzuratHaDafSheet(info){
+  const old=$("tzuratDafSheet");
+  if(old)old.remove();
+  const page=document.querySelector(".text-page");
+  const versesEl=$("verseText");
+  if(!page||!versesEl||!info||info.part.kind!=="bavli")return;
+
+  const seq=++tzuratRenderSeq;
+  const sheet=node("section","tzurat-daf-sheet"+(tzuratRashiFont?" use-rashi-font":""));
+  sheet.id="tzuratDafSheet";
+  sheet.setAttribute("aria-label","תצוגת כצורת הדף — "+info.part.name+" "+chapterName(info));
+
+  const topHead=node("div","tzurat-daf-header");
+  topHead.append(
+    node("span","tzurat-daf-tractate","מסכת "+info.part.name),
+    node("span","tzurat-daf-center","כצורת הדף"),
+    node("span","tzurat-daf-num",chapterName(info))
+  );
+  sheet.append(topHead);
+
+  const upperGrid=node("div","tzurat-upper-grid");
+  const rashiCol=node("aside","tzurat-col tzurat-rashi-col");
+  rashiCol.append(node("div","tzurat-col-title","רש״י"));
+  const rashiBody=node("div","tzurat-col-body");
+  rashiBody.append(node("p","tzurat-loading","טוען רש״י…"));
+  rashiCol.append(rashiBody);
+
+  const gemaraCol=node("div","tzurat-col tzurat-gemara-col");
+  gemaraCol.append(node("div","tzurat-col-title","גמרא"));
+  const gemaraBody=node("div","tzurat-gemara-text");
+  let gemCharTotal=0;
+  info.verses.forEach((v,i)=>{
+    const vNum=i+1;
+    const txt=displayText(v);
+    gemCharTotal+=txt.length;
+    const seg=button("","tzurat-gemara-seg",()=>{
+      const targetHash=readUrl(info.part.id,info.chapter,vNum)+"/commentary";
+      setReadingMode(false);
+      panelClosed=false;
+      focusMode=false;
+      panelTab="c";
+      if(location.hash===targetHash){
+        active={...info,verse:vNum,hasExplicitVerse:true,commentary:true,discussion:false,innovations:false};
+        updatePanel();
+      }else{
+        location.hash=targetHash;
+      }
+    });
+    seg.title="לחיצה לפתיחת שורה "+heb(vNum)+" בחלון העיון";
+    seg.append(node("sup","",heb(vNum)),document.createTextNode(txt+" "));
+    gemaraBody.append(seg);
+  });
+  gemaraCol.append(gemaraBody);
+
+  const tosafotCol=node("aside","tzurat-col tzurat-tosafot-col");
+  tosafotCol.append(node("div","tzurat-col-title","תוספות"));
+  const tosafotBody=node("div","tzurat-col-body");
+  tosafotBody.append(node("p","tzurat-loading","טוען תוספות…"));
+  tosafotCol.append(tosafotBody);
+
+  upperGrid.append(rashiCol,gemaraCol,tosafotCol);
+  sheet.append(upperGrid);
+
+  const bottomWrap=node("div","tzurat-bottom-wrap");
+  bottomWrap.hidden=true;
+  sheet.append(bottomWrap);
+
+  versesEl.after(sheet);
+
+  fetchBavliDafRashiAndTosafot(info).then(({rashi,tosafot})=>{
+    if(seq!==tzuratRenderSeq||!readingMode||!tzuratHadafMode)return;
+    const budget=Math.max(520,Math.round(gemCharTotal*0.92));
+    const rSplit=splitCommentaryForTzuratWrap(rashi,budget);
+    const tSplit=splitCommentaryForTzuratWrap(tosafot,budget);
+
+    rashiBody.replaceChildren();
+    appendTzuratParagraphs(rashiBody,rSplit.side);
+
+    tosafotBody.replaceChildren();
+    appendTzuratParagraphs(tosafotBody,tSplit.side);
+
+    if(rSplit.bottom.length||tSplit.bottom.length){
+      bottomWrap.hidden=false;
+      bottomWrap.replaceChildren();
+      const rBot=node("div","tzurat-bottom-col tzurat-bottom-rashi");
+      if(rSplit.bottom.length){
+        rBot.append(node("div","tzurat-sub-label","המשך רש״י"));
+        appendTzuratParagraphs(rBot,rSplit.bottom);
+      }
+      const tBot=node("div","tzurat-bottom-col tzurat-bottom-tosafot");
+      if(tSplit.bottom.length){
+        tBot.append(node("div","tzurat-sub-label","המשך תוספות"));
+        appendTzuratParagraphs(tBot,tSplit.bottom);
+      }
+      bottomWrap.append(rBot,tBot);
+    }
+  }).catch(()=>{
+    if(seq!==tzuratRenderSeq)return;
+    rashiBody.replaceChildren(node("p","tzurat-empty","לא ניתן לטעון כרגע את רש״י."));
+    tosafotBody.replaceChildren(node("p","tzurat-empty","לא ניתן לטעון כרגע את תוספות."));
   });
 }
 
@@ -2138,6 +2385,32 @@ function reader(info){
   readModeBtn.setAttribute("aria-pressed",String(readingMode));
   readModeBtn.title="מעבר בין תצוגת קריאה רציפה לבין מסך העיון";
   tools.append(readModeBtn);
+
+  if(info.part.kind==="bavli"&&!info.book.sample){
+    const tzuratBtn=button(tzuratHadafMode?"כצורת הדף · פעיל":"כצורת הדף","outline tzurat-toggle-btn tzurat-desktop-only"+(tzuratHadafMode?" is-active-tool":""),()=>{
+      setTzuratHadafMode(!tzuratHadafMode);
+      updatePanel();
+    });
+    tzuratBtn.id="tzuratHadafBtn";
+    tzuratBtn.hidden=!readingMode;
+    tzuratBtn.setAttribute("aria-pressed",String(tzuratHadafMode));
+    tzuratBtn.title="תצוגת גמרא באמצע, רש״י מימין ותוספות משמאל (למסכים רחבים)";
+    tools.append(tzuratBtn);
+
+    const rashiFontBtn=button(tzuratRashiFont?"כתב רש״י":"כתב רגיל","outline tzurat-font-btn tzurat-desktop-only"+(tzuratRashiFont?" is-active-tool":""),()=>{
+      setTzuratRashiFont(!tzuratRashiFont);
+      const sh=$("tzuratDafSheet");
+      if(sh)sh.classList.toggle("use-rashi-font",tzuratRashiFont);
+      rashiFontBtn.textContent=tzuratRashiFont?"כתב רש״י":"כתב רגיל";
+      rashiFontBtn.classList.toggle("is-active-tool",tzuratRashiFont);
+      rashiFontBtn.setAttribute("aria-pressed",String(tzuratRashiFont));
+    });
+    rashiFontBtn.id="tzuratFontBtn";
+    rashiFontBtn.hidden=!(readingMode&&tzuratHadafMode);
+    rashiFontBtn.setAttribute("aria-pressed",String(tzuratRashiFont));
+    rashiFontBtn.title="החלפה בין כתב רש״י לכתב רגיל במפרשים";
+    tools.append(rashiFontBtn);
+  }
   if(!info.book.sample){
     tools.append(button(info.part.kind==="bavli"?"בחירת דף":"בחירת פרק","outline",()=>chapterPicker(info)));
     if(!info.part.kind){
@@ -4527,15 +4800,17 @@ function renderDiscussionsTab(panel){
 
   filterBar.append(regBtn,tzBtn);
 
-  // Clean Learner Spoiler-Free Toggle ("הסתר תשובות עד שאלחץ")
-  const spoilerLabel=node("label","spoiler-toggle");
-  const spoilerCb=document.createElement("input");
-  spoilerCb.type="checkbox";
-  spoilerCb.checked=cleanLearnerMode;
-  spoilerCb.onchange=()=>{setCleanLearnerMode(spoilerCb.checked);updatePanel();};
-  spoilerLabel.append(spoilerCb,node("span","","הסתר תשובות עד שאלחץ"));
+  // Clean Learner Spoiler-Free Toggle ("הסתר תשובות" / "גלה תשובות")
+  const eyeOffSvg='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18"/><path d="M10.6 10.6a2 2 0 0 0 2.8 2.8"/><path d="M9.9 5.1A10.7 10.7 0 0 1 12 5c5.2 0 9.3 3.4 10.5 7-.5 1.5-1.5 2.9-2.8 4"/><path d="M6.6 6.6C4.4 8 2.8 9.9 2 12c1.2 3.6 5.3 7 10 7 1.6 0 3.1-.4 4.5-1"/></svg>';
+  const eyeOpenSvg='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.8-7 10-7 10 7 10 7-3.8 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
+  const spoilerBtn=button("","spoiler-toggle"+(cleanLearnerMode?" is-hidden-state":""),()=>{
+    setCleanLearnerMode(!cleanLearnerMode);
+    updatePanel();
+  });
+  spoilerBtn.setAttribute("aria-pressed",String(cleanLearnerMode));
+  spoilerBtn.innerHTML=(cleanLearnerMode?eyeOpenSvg:eyeOffSvg)+"<span>"+(cleanLearnerMode?"גלה תשובות":"הסתר תשובות")+"</span>";
 
-  topBar.append(filterBar,spoilerLabel);
+  topBar.append(filterBar,spoilerBtn);
   panel.append(topBar);
 
   if(loopToastMsg){
@@ -4811,14 +5086,37 @@ function updatePanel(){
     rmBtn.classList.toggle("is-active",readingMode);
     rmBtn.setAttribute("aria-pressed",String(readingMode));
   }
+  const isBavliTzurat=Boolean(readingMode&&tzuratHadafMode&&active?.part?.kind==="bavli"&&!active?.book?.sample);
+  const tzBtn=$("tzuratHadafBtn");
+  if(tzBtn){
+    tzBtn.hidden=!(readingMode&&active?.part?.kind==="bavli");
+    tzBtn.textContent=tzuratHadafMode?"כצורת הדף · פעיל":"כצורת הדף";
+    tzBtn.classList.toggle("is-active-tool",tzuratHadafMode);
+    tzBtn.setAttribute("aria-pressed",String(tzuratHadafMode));
+  }
+  const tzFontBtn=$("tzuratFontBtn");
+  if(tzFontBtn){
+    tzFontBtn.hidden=!isBavliTzurat;
+    tzFontBtn.textContent=tzuratRashiFont?"כתב רש״י":"כתב רגיל";
+    tzFontBtn.classList.toggle("is-active-tool",tzuratRashiFont);
+    tzFontBtn.setAttribute("aria-pressed",String(tzuratRashiFont));
+  }
   const hintEl=$("readHint");
   if(hintEl){
-    hintEl.textContent=readingMode
-      ? "מצב קריאה רציף · לחצו על פסוק או קטע להצגת המפרש הקצר מתחתיו, או על (לעיון) לחזרה למסך העיון."
-      : "לחיצה על פסוק או קטע פותחת אותו בחלון הלימוד · לחיצה כפולה פותחת מצב מיקוד על כל המסך.";
+    hintEl.textContent=isBavliTzurat
+      ? "תצוגת כצורת הדף (גמרא באמצע, רש״י מימין ותוספות משמאל) · לחצו על שורה בגמרא למעבר לעיון מלא."
+      : readingMode
+        ? "מצב קריאה רציף · לחצו על פסוק או קטע להצגת המפרש הקצר מתחתיו, או על (לעיון) לחזרה למסך העיון."
+        : "לחיצה על פסוק או קטע פותחת אותו בחלון הלימוד · לחיצה כפולה פותחת מצב מיקוד על כל המסך.";
   }
 
   layout.classList.toggle("reading-mode",readingMode);
+  layout.classList.toggle("tzurat-hadaf",isBavliTzurat);
+
+  if(!isBavliTzurat){
+    const oldSheet=$("tzuratDafSheet");
+    if(oldSheet)oldSheet.remove();
+  }
 
   if(readingMode){
     focusMode=false;
@@ -4832,6 +5130,10 @@ function updatePanel(){
       if(vLink)vLink.classList.remove("selected");
     });
     updateReopenToolButton();
+    if(isBavliTzurat&&active){
+      renderTzuratHaDafSheet(active);
+      return;
+    }
     if(readingOpenVerse>0&&active){
       renderReadingInlineBox(active,readingOpenVerse);
     }
