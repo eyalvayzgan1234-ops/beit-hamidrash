@@ -408,36 +408,76 @@ function sumEntryReactions(entry){
   return Object.values(r).reduce((acc,v)=>acc+(Number(v)||0),0);
 }
 
+let hebrewPartNameIndex=null;
+function resolveKnownPartId(rawPartId){
+  let s=String(rawPartId||"").trim();
+  if(!s)return "";
+  if(lookup.has(s))return s;
+  try{
+    const dec=decodeURIComponent(s).trim();
+    if(lookup.has(dec))return dec;
+    s=dec;
+  }catch{}
+  if(!hebrewPartNameIndex){
+    hebrewPartNameIndex=new Map();
+    for(const [id,val] of lookup.entries()){
+      if(val?.book?.sample)continue;
+      const nm=String(val?.part?.name||"").trim();
+      if(nm&&!hebrewPartNameIndex.has(nm))hebrewPartNameIndex.set(nm,id);
+    }
+  }
+  return hebrewPartNameIndex.get(s)||(lookup.has(s)?s:"");
+}
+
+function resolveEntryCoords(entry){
+  const rawKey=String(entry?.unitKey||entry?.sourceKey||"").trim();
+  const unitParts=rawKey?rawKey.split(":").map(x=>x.trim()):[];
+  const keyPartId=resolveKnownPartId(unitParts[0])||String(unitParts[0]||"").trim();
+  const keyCh=Number(unitParts[1]);
+  const keyVerse=Number(unitParts[2]);
+  const hasValidKeyTriple=Boolean(
+    unitParts.length>=3&&
+    keyPartId&&
+    Number.isFinite(keyCh)&&keyCh>=1&&
+    Number.isFinite(keyVerse)&&keyVerse>=1
+  );
+
+  const fbPartId=resolveKnownPartId(entry?.partId)||String(entry?.partId||"").trim();
+  const fbCh=Number(entry?.chapter);
+  const fbVerse=Number(entry?.verse);
+
+  const partId=hasValidKeyTriple?keyPartId:(fbPartId||keyPartId);
+  const chapter=hasValidKeyTriple
+    ? Math.trunc(keyCh)
+    : (Number.isFinite(fbCh)&&fbCh>=1?Math.trunc(fbCh):(Number.isFinite(keyCh)&&keyCh>=1?Math.trunc(keyCh):1));
+  const verse=hasValidKeyTriple
+    ? Math.trunc(keyVerse)
+    : (Number.isFinite(fbVerse)&&fbVerse>=1?Math.trunc(fbVerse):(Number.isFinite(keyVerse)&&keyVerse>=1?Math.trunc(keyVerse):1));
+  const unitKey=partId?(partId+":"+chapter+":"+verse):rawKey;
+  return {unitKey,partId,chapter,verse};
+}
+
 function formatEntryRefShort(entry){
   if(entry?.refLabel)return stripEmojis(entry.refLabel);
-  const unitParts=String(entry?.unitKey||"").split(":");
-  const partId=entry?.partId||unitParts[0];
+  const {partId,chapter:ch,verse:v}=resolveEntryCoords(entry);
   const item=lookup.get(partId);
   if(!item)return "";
   const part=item.part;
-  const ch=Number(entry?.chapter)||Number(unitParts[1])||1;
-  const v=Number(entry?.verse)||Number(unitParts[2])||1;
   const chLbl=part.labels?.[ch-1]||("פרק "+heb(ch));
   const uLbl=part.kind==="bavli"?"שורה":part.kind==="yerushalmi"?"קטע":part.kind==="mishnah"?"משנה":"פסוק";
   return part.name+" · "+chLbl+" · "+uLbl+" "+heb(v);
 }
 
 function entrySourceHref(entry){
-  const unitParts=String(entry?.unitKey||entry?.sourceKey||"").split(":");
-  const partId=entry?.partId||unitParts[0];
-  const ch=Number(entry?.chapter)||Number(unitParts[1])||1;
-  const v=Number(entry?.verse)||Number(unitParts[2])||1;
+  const {partId,chapter:ch,verse:v}=resolveEntryCoords(entry);
   if(!partId||!lookup.has(partId))return "#home";
   return readUrl(partId,ch,v)+"/commentary";
 }
 
 function entryHref(entry,focusId=""){
-  const unitParts=String(entry?.unitKey||"").split(":");
-  const partId=entry?.partId||unitParts[0];
-  const ch=Number(entry?.chapter)||Number(unitParts[1])||1;
-  const v=Number(entry?.verse)||Number(unitParts[2])||1;
+  const {partId,chapter:ch,verse:v}=resolveEntryCoords(entry);
   if(!partId||!lookup.has(partId))return "#home";
-  const tab=(entry.kind==="h"||entry.parentKind==="h")?"/innovations":"/discussion";
+  const tab=(entry?.kind==="h"||entry?.parentKind==="h")?"/innovations":"/discussion";
   const targetFocus=focusId||entry?.id||"";
   return readUrl(partId,ch,v)+tab+(targetFocus?"?focus="+enc(targetFocus):"");
 }
@@ -638,14 +678,18 @@ function home(){
   wrap.append(weeklySec);
 
   const renderHomeDynamic=list=>{
-    const validList=(list||[]).filter(e=>e&&(lookup.has(e.partId)||lookup.has(String(e.unitKey||"").split(":")[0])));
+    const validList=(list||[]).filter(e=>{
+      if(!e)return false;
+      const coords=resolveEntryCoords(e);
+      return Boolean(coords.partId&&lookup.has(coords.partId));
+    });
 
     // --- א. המקור שהכי הרבה מעיינים בו עכשיו ---
     spotlightWrap.replaceChildren();
     if(validList.length){
       const byUnit=new Map();
       for(const e of validList){
-        const uKey=e.unitKey||(e.partId+":"+(e.chapter||1)+":"+(e.verse||1));
+        const uKey=resolveEntryCoords(e).unitKey;
         if(!byUnit.has(uKey))byUnit.set(uKey,{key:uKey,sample:e,count:0,reacts:0,latestMs:0});
         const bucket=byUnit.get(uKey);
         bucket.count+=1;
@@ -3126,7 +3170,12 @@ function reader(info){
   if(source){const credit=node("div","source-credit");credit.append(metadataLine(source));page.append(credit);}
   layout.append(page);w.append(layout);return w;
 }
-function currentKey(){return active&&active.verse?active.part.id+":"+active.chapter+":"+active.verse:"";}
+function currentKey(){
+  if(!active||!active.part?.id||!active.verse)return "";
+  const ch=Math.max(1,Math.trunc(Number(active.chapter)||1));
+  const v=Math.max(1,Math.trunc(Number(active.verse)||1));
+  return String(active.part.id).trim()+":"+ch+":"+v;
+}
 function external(text,url){
   const a=link(text,url,"text-btn");a.target="_blank";a.rel="noreferrer";return a;
 }
@@ -4685,10 +4734,7 @@ function renderPersonalNotesTab(container,isPage=false){
 
     for(const note of filtered){
       const card=node("article","personal-item-card personal-clean-card personal-note-list-card");
-      const unitParts=String(note.sourceKey||note.id||"").split(":");
-      const partId=note.partId||unitParts[0]||"";
-      const ch=Number(note.chapter)||Number(unitParts[1])||1;
-      const v=Number(note.verse)||Number(unitParts[2])||1;
+      const {partId,chapter:ch,verse:v}=resolveEntryCoords(note.sourceKey?note:{...note,sourceKey:note.id});
       const noteHref=(partId&&lookup.has(partId))?(readUrl(partId,ch,v)+"/notes"):"#home";
       const refLbl=note.refLabel||formatEntryRefShort(note)||"מקור בבית המדרש";
       const dateStr=formatFullHebrewDateTime(note.createdAt||note.updatedAt);
@@ -5893,7 +5939,7 @@ function applyPendingFocusHighlight(panel){
 
 function renderDiscussionsTab(panel){
   const st=getAuth();
-  const allQ=cloudEntries.filter(e=>e.kind==="q");
+  const allQ=cloudEntries.filter(e=>e.kind!=="h");
   const regularList=allQ.filter(e=>!isOpenTzarich(e));
   const tzarichList=allQ.filter(e=>isOpenTzarich(e));
 
@@ -6772,7 +6818,29 @@ function openEditorWithRules(mode,e=null,prefill=null){
 function editNote(mode,e=null,prefill=null){
   const isEditingExisting=(mode==="edit"||mode==="editReply");
   const isReplyMode=(mode==="reply"||mode==="replyToReply"||mode==="editReply");
-  editing={mode,e,key:currentKey(),kind:panelTab};
+  const targetDoc=(mode==="replyToReply"&&e?.parentEntry)?e.parentEntry:e;
+  let snapCoords;
+  let snapRefLabel="";
+  if(targetDoc&&(targetDoc.unitKey||targetDoc.partId)){
+    snapCoords=resolveEntryCoords(targetDoc);
+    snapRefLabel=targetDoc.refLabel||formatEntryRefShort(targetDoc)||"";
+  }else{
+    const pId=String(active?.part?.id||"").trim();
+    const ch=Math.max(1,Math.trunc(Number(active?.chapter)||1));
+    const v=Math.max(1,Math.trunc(Number(active?.verse)||1));
+    snapCoords={unitKey:pId?(pId+":"+ch+":"+v):currentKey(),partId:pId,chapter:ch,verse:v};
+    snapRefLabel=(active&&pId)?refName({...active,chapter:ch,verse:v}):"";
+  }
+  editing={
+    mode,
+    e,
+    key:snapCoords.unitKey,
+    partId:snapCoords.partId,
+    chapter:snapCoords.chapter,
+    verse:snapCoords.verse,
+    refLabel:snapRefLabel,
+    kind:panelTab
+  };
   savedEditorRange=null;
   $("editTitle").textContent=mode==="replyToReply"
     ? ("תגובה ל"+stripEmojis(e?.targetReply?.authorName||"לומד"))
@@ -6896,12 +6964,18 @@ $("editForm").onsubmit=async ev=>{
     return;
   }
   const subChecked=document.querySelector('input[name="editSubKind"]:checked');
-  const payload={
+  const resolvedCoords=resolveEntryCoords({
     unitKey:key,
-    refLabel:active?refName(active):"",
-    partId:active?.part?.id||"",
-    chapter:active?.chapter||1,
-    verse:active?.verse||1,
+    partId:editing.partId||active?.part?.id||"",
+    chapter:editing.chapter||active?.chapter||1,
+    verse:editing.verse||active?.verse||1
+  });
+  const payload={
+    unitKey:resolvedCoords.unitKey,
+    refLabel:editing.refLabel||(active?refName(active):"")||formatEntryRefShort(resolvedCoords),
+    partId:resolvedCoords.partId,
+    chapter:resolvedCoords.chapter,
+    verse:resolvedCoords.verse,
     kind,
     subKind:(kind==="h"&&!isReplyMode)?(subChecked?subChecked.value:"chidush"):"",
     title:subjectText,

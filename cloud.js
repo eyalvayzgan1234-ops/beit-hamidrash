@@ -254,7 +254,7 @@ const CloudService = (() => {
       .where("status", "==", "pending")
       .onSnapshot(snap => {
         const list = [];
-        snap.forEach(doc => list.push({ id: doc.id, itemType: "entry", ...doc.data() }));
+        snap.forEach(doc => list.push(normalizeDocCoords({ id: doc.id, itemType: "entry", ...doc.data() })));
         list.sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
         pendingState.entries = list;
         notifyPending();
@@ -264,7 +264,7 @@ const CloudService = (() => {
       .where("status", "==", "pending")
       .onSnapshot(snap => {
         const list = [];
-        snap.forEach(doc => list.push({ id: doc.id, itemType: "reply", ...doc.data() }));
+        snap.forEach(doc => list.push(normalizeDocCoords({ id: doc.id, itemType: "reply", ...doc.data() })));
         list.sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
         pendingState.replies = list;
         notifyPending();
@@ -390,7 +390,7 @@ const CloudService = (() => {
         .onSnapshot(snap => {
           const next = new Map();
           snap.forEach(doc => {
-            const d = doc.data() || {};
+            const d = normalizeDocCoords({ id: doc.id, ...(doc.data() || {}) });
             if (d.status !== "rejected" && d.unitKey) next.set(doc.id, d);
           });
           myOwnEntriesMap = next;
@@ -402,7 +402,7 @@ const CloudService = (() => {
         .onSnapshot(snap => {
           const next = new Map();
           snap.forEach(doc => {
-            const d = doc.data() || {};
+            const d = normalizeDocCoords({ id: doc.id, ...(doc.data() || {}) });
             if (d.status !== "rejected" && d.unitKey) next.set(doc.id, d);
           });
           myOwnRepliesMap = next;
@@ -489,7 +489,7 @@ const CloudService = (() => {
       for (const [id, doc] of subMap.entries()) {
         const prev = merged.get(id);
         // Prefer approved snapshot if both approved & mine listeners report the same doc
-        if (!prev || doc.status === "approved" || tag === "mod") {
+        if (!prev || doc.status === "approved" || tag === "mod" || tag === "mod_fb") {
           merged.set(id, doc);
         }
       }
@@ -524,8 +524,10 @@ const CloudService = (() => {
     unitState.onChange(hydrated, unitState.loaded);
   }
 
-  function subscribeUnit(unitKey, onChange) {
+  function subscribeUnit(rawUnitKey, onChange) {
     clearUnitListeners();
+    const reqCoords = parseUnitCoords(rawUnitKey);
+    const unitKey = reqCoords.unitKey;
     unitState = {
       unitKey,
       entriesByTag: new Map(),
@@ -540,11 +542,15 @@ const CloudService = (() => {
     }
 
     const st = getAuthState();
-    const attachQuery = (query, targetByTag, sourceTag) => {
+    const attachQuery = (query, targetByTag, sourceTag, colName, filterByCoords = false) => {
       const unsub = query.onSnapshot(snap => {
         const nextMap = new Map();
         snap.forEach(doc => {
-          nextMap.set(doc.id, { id: doc.id, ...doc.data() });
+          const raw = { id: doc.id, ...doc.data() };
+          const norm = normalizeDocCoords(raw);
+          if (filterByCoords && norm.unitKey !== unitKey) return;
+          maybeHealDocCoords(colName, raw);
+          nextMap.set(doc.id, norm);
         });
         targetByTag.set(sourceTag, nextMap);
         unitState.loaded = true;
@@ -561,32 +567,78 @@ const CloudService = (() => {
 
     if (st.isModerator) {
       // Moderators & Admin see ALL entries & replies on this unit (approved + pending)
-      attachQuery(db.collection("entries").where("unitKey", "==", unitKey), unitState.entriesByTag, "mod");
-      attachQuery(db.collection("replies").where("unitKey", "==", unitKey), unitState.repliesByTag, "mod");
+      attachQuery(db.collection("entries").where("unitKey", "==", unitKey), unitState.entriesByTag, "mod", "entries", false);
+      attachQuery(db.collection("replies").where("unitKey", "==", unitKey), unitState.repliesByTag, "mod", "replies", false);
+      // Safe fallback matching by partId + normalized chapter/verse so legacy/mismatched unitKey items never disappear
+      if (reqCoords.partId) {
+        attachQuery(db.collection("entries").where("partId", "==", reqCoords.partId), unitState.entriesByTag, "mod_fb", "entries", true);
+        attachQuery(db.collection("replies").where("partId", "==", reqCoords.partId), unitState.repliesByTag, "mod_fb", "replies", true);
+      }
     } else {
       // Guests & regular learners ALWAYS get all approved entries & replies
       attachQuery(
         db.collection("entries").where("unitKey", "==", unitKey).where("status", "==", "approved"),
         unitState.entriesByTag,
-        "approved"
+        "approved",
+        "entries",
+        false
       );
       attachQuery(
         db.collection("replies").where("unitKey", "==", unitKey).where("status", "==", "approved"),
         unitState.repliesByTag,
-        "approved"
+        "approved",
+        "replies",
+        false
       );
+      // Safe fallback matching by partId + status == approved for items whose stored unitKey format differed
+      if (reqCoords.partId) {
+        attachQuery(
+          db.collection("entries").where("partId", "==", reqCoords.partId).where("status", "==", "approved"),
+          unitState.entriesByTag,
+          "approved_fb",
+          "entries",
+          true
+        );
+        attachQuery(
+          db.collection("replies").where("partId", "==", reqCoords.partId).where("status", "==", "approved"),
+          unitState.repliesByTag,
+          "approved_fb",
+          "replies",
+          true
+        );
+      }
       // Signed-in regular learner ALSO sees their own pending entries & replies!
       if (st.signedIn && st.user?.uid) {
         attachQuery(
           db.collection("entries").where("unitKey", "==", unitKey).where("authorUid", "==", st.user.uid),
           unitState.entriesByTag,
-          "mine"
+          "mine",
+          "entries",
+          false
         );
         attachQuery(
           db.collection("replies").where("unitKey", "==", unitKey).where("authorUid", "==", st.user.uid),
           unitState.repliesByTag,
-          "mine"
+          "mine",
+          "replies",
+          false
         );
+        if (reqCoords.partId) {
+          attachQuery(
+            db.collection("entries").where("partId", "==", reqCoords.partId).where("authorUid", "==", st.user.uid),
+            unitState.entriesByTag,
+            "mine_fb",
+            "entries",
+            true
+          );
+          attachQuery(
+            db.collection("replies").where("partId", "==", reqCoords.partId).where("authorUid", "==", st.user.uid),
+            unitState.repliesByTag,
+            "mine_fb",
+            "replies",
+            true
+          );
+        }
       }
     }
   }
@@ -639,14 +691,11 @@ const CloudService = (() => {
   }
 
   function buildTargetHashForDoc(docData, focusId) {
-    const unitParts = String(docData?.unitKey || "").split(":");
-    const partId = docData?.partId || unitParts[0] || "";
-    const ch = Number(docData?.chapter) || Number(unitParts[1]) || 1;
-    const v = Number(docData?.verse) || Number(unitParts[2]) || 1;
-    if (!partId) return "#home";
+    const coords = parseUnitCoords(docData?.unitKey, docData);
+    if (!coords.partId) return "#home";
     const tab = (docData?.kind === "h" || docData?.parentKind === "h") ? "innovations" : "discussion";
     const suffix = focusId ? ("?focus=" + encodeURIComponent(focusId)) : "";
-    return "#read/" + encodeURIComponent(partId) + "/" + ch + "/" + v + "/" + tab + suffix;
+    return "#read/" + encodeURIComponent(coords.partId) + "/" + coords.chapter + "/" + coords.verse + "/" + tab + suffix;
   }
 
   function shortNotifText(text, maxLen = 95) {
@@ -976,13 +1025,80 @@ const CloudService = (() => {
   }
 
   /* ---------- Create / Edit Entries & Replies ---------- */
+  const healedCoordDocIds = new Set();
+
+  function safeDecodePartId(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return "";
+    try { return decodeURIComponent(s).trim(); } catch { return s; }
+  }
+
   function parseUnitCoords(unitKey, fallback = {}) {
-    const parts = String(unitKey || "").split(":");
-    const partId = fallback.partId || parts[0] || "";
-    const chapter = Number(fallback.chapter) || Number(parts[1]) || 1;
-    const verse = Number(fallback.verse) || Number(parts[2]) || 1;
-    const normalizedKey = (partId && chapter && verse) ? (partId + ":" + chapter + ":" + verse) : String(unitKey || "").trim();
+    const rawKey = String(unitKey || fallback?.unitKey || fallback?.sourceKey || "").trim();
+    const parts = rawKey ? rawKey.split(":").map(s => s.trim()) : [];
+    const keyPartId = safeDecodePartId(parts[0] || "");
+    const keyCh = Number(parts[1]);
+    const keyVerse = Number(parts[2]);
+    const hasValidKeyTriple = Boolean(
+      parts.length >= 3 &&
+      keyPartId &&
+      Number.isFinite(keyCh) && keyCh >= 1 &&
+      Number.isFinite(keyVerse) && keyVerse >= 1
+    );
+
+    const fbPartId = safeDecodePartId(fallback?.partId || "");
+    const fbCh = Number(fallback?.chapter);
+    const fbVerse = Number(fallback?.verse);
+
+    const partId = hasValidKeyTriple ? keyPartId : (fbPartId || keyPartId);
+    const chapter = hasValidKeyTriple
+      ? Math.trunc(keyCh)
+      : (Number.isFinite(fbCh) && fbCh >= 1 ? Math.trunc(fbCh) : (Number.isFinite(keyCh) && keyCh >= 1 ? Math.trunc(keyCh) : 1));
+    const verse = hasValidKeyTriple
+      ? Math.trunc(keyVerse)
+      : (Number.isFinite(fbVerse) && fbVerse >= 1 ? Math.trunc(fbVerse) : (Number.isFinite(keyVerse) && keyVerse >= 1 ? Math.trunc(keyVerse) : 1));
+    const normalizedKey = partId ? (partId + ":" + chapter + ":" + verse) : rawKey;
     return { unitKey: normalizedKey, partId, chapter, verse };
+  }
+
+  function normalizeDocCoords(doc) {
+    if (!doc || typeof doc !== "object") return doc;
+    const coords = parseUnitCoords(doc.unitKey, doc);
+    if (!coords.partId || !coords.unitKey) return doc;
+    return {
+      ...doc,
+      unitKey: coords.unitKey,
+      partId: coords.partId,
+      chapter: coords.chapter,
+      verse: coords.verse
+    };
+  }
+
+  function maybeHealDocCoords(colName, rawDoc) {
+    if (!rawDoc || !rawDoc.id || !isReady()) return;
+    const st = getAuthState();
+    if (!st.isModerator) return;
+    const healTag = colName + ":" + rawDoc.id;
+    if (healedCoordDocIds.has(healTag)) return;
+    const coords = parseUnitCoords(rawDoc.unitKey, rawDoc);
+    if (!coords.partId || !coords.unitKey) return;
+    const needsHeal = (
+      rawDoc.unitKey !== coords.unitKey ||
+      rawDoc.partId !== coords.partId ||
+      Number(rawDoc.chapter) !== coords.chapter ||
+      Number(rawDoc.verse) !== coords.verse
+    );
+    if (!needsHeal) {
+      healedCoordDocIds.add(healTag);
+      return;
+    }
+    healedCoordDocIds.add(healTag);
+    db.collection(colName).doc(rawDoc.id).update({
+      unitKey: coords.unitKey,
+      partId: coords.partId,
+      chapter: coords.chapter,
+      verse: coords.verse
+    }).catch(() => {});
   }
 
   async function createEntry(payload) {
@@ -1461,13 +1577,26 @@ const CloudService = (() => {
       moderatedBy: st.user.uid,
       updatedAt: nowTs
     };
-    // תיקון אוטומטי של שדות מיקום חסרים (למשל ברשומות ישנות) כדי שההודעה תמיד תופיע מיד במקור שלה
+    // תיקון ונרמול אוטומטי של מפתח ושדות המיקום (כולל תאימות לאחור לרשומות קיימות) כדי שההודעה תמיד תופיע מיד במקור המדויק שלה
+    let effectiveDoc = docData ? { ...docData } : null;
     if (docData) {
       const coords = parseUnitCoords(docData.unitKey, docData);
-      if (coords.unitKey && docData.unitKey !== coords.unitKey) patch.unitKey = coords.unitKey;
-      if (coords.partId && !docData.partId) patch.partId = coords.partId;
-      if (coords.chapter && !docData.chapter) patch.chapter = coords.chapter;
-      if (coords.verse && !docData.verse) patch.verse = coords.verse;
+      if (coords.unitKey && docData.unitKey !== coords.unitKey) {
+        patch.unitKey = coords.unitKey;
+        effectiveDoc.unitKey = coords.unitKey;
+      }
+      if (coords.partId && docData.partId !== coords.partId) {
+        patch.partId = coords.partId;
+        effectiveDoc.partId = coords.partId;
+      }
+      if (coords.chapter && Number(docData.chapter) !== coords.chapter) {
+        patch.chapter = coords.chapter;
+        effectiveDoc.chapter = coords.chapter;
+      }
+      if (coords.verse && Number(docData.verse) !== coords.verse) {
+        patch.verse = coords.verse;
+        effectiveDoc.verse = coords.verse;
+      }
     }
     if (newStatus === "approved") {
       patch.approvedAt = nowTs;
@@ -1480,56 +1609,56 @@ const CloudService = (() => {
     await docRef.update(patch);
 
     // רענון מיידי של המקור הפתוח כרגע אם ההודעה שייכת אליו
-    if (docData?.unitKey && unitState.unitKey === docData.unitKey && unitState.onChange) {
+    if (effectiveDoc?.unitKey && unitState.unitKey === effectiveDoc.unitKey && unitState.onChange) {
       subscribeUnit(unitState.unitKey, unitState.onChange);
     }
 
-    if (docData?.authorUid && docData.authorUid !== st.user.uid) {
+    if (effectiveDoc?.authorUid && effectiveDoc.authorUid !== st.user.uid) {
       const isApproved = newStatus === "approved";
-      sendNotification(docData.authorUid, {
+      sendNotification(effectiveDoc.authorUid, {
         type: "moderation",
         title: isApproved ? "ההודעה שלך אושרה ופורסמה בבית המדרש" : "ההודעה שלך לא אושרה לפרסום",
-        body: buildNotifContextBody(docData, docData.parentTitle ? { title: docData.parentTitle } : null, itemType === "reply"),
-        targetHash: isApproved ? buildTargetHashForDoc(docData, docId) : "#personal/messages",
+        body: buildNotifContextBody(effectiveDoc, effectiveDoc.parentTitle ? { title: effectiveDoc.parentTitle } : null, itemType === "reply"),
+        targetHash: isApproved ? buildTargetHashForDoc(effectiveDoc, docId) : "#personal/messages",
         targetId: docId,
-        unitKey: docData.unitKey || "",
-        entryId: docData.entryId || docId,
-        refLabel: docData.refLabel || ""
+        unitKey: effectiveDoc.unitKey || "",
+        entryId: effectiveDoc.entryId || docId,
+        refLabel: effectiveDoc.refLabel || ""
       });
     }
-    if (itemType === "reply" && newStatus === "approved" && docData) {
-      const notified = new Set([docData.authorUid, st.user.uid].filter(Boolean));
-      const targetHash = buildTargetHashForDoc(docData, docId);
-      const notifBody = buildNotifContextBody(docData, docData.parentTitle ? { title: docData.parentTitle } : null, true);
-      const actor = cleanName(docData.authorName || "לומד");
+    if (itemType === "reply" && newStatus === "approved" && effectiveDoc) {
+      const notified = new Set([effectiveDoc.authorUid, st.user.uid].filter(Boolean));
+      const targetHash = buildTargetHashForDoc(effectiveDoc, docId);
+      const notifBody = buildNotifContextBody(effectiveDoc, effectiveDoc.parentTitle ? { title: effectiveDoc.parentTitle } : null, true);
+      const actor = cleanName(effectiveDoc.authorName || "לומד");
 
-      if (docData.replyToAuthorUid && !notified.has(docData.replyToAuthorUid)) {
-        notified.add(docData.replyToAuthorUid);
-        sendNotification(docData.replyToAuthorUid, {
+      if (effectiveDoc.replyToAuthorUid && !notified.has(effectiveDoc.replyToAuthorUid)) {
+        notified.add(effectiveDoc.replyToAuthorUid);
+        sendNotification(effectiveDoc.replyToAuthorUid, {
           type: "reply",
           title: actor + " הגיב לתגובה שלך",
           body: notifBody,
           targetHash,
           targetId: docId,
-          unitKey: docData.unitKey || "",
-          entryId: docData.entryId || docId,
-          refLabel: docData.refLabel || ""
+          unitKey: effectiveDoc.unitKey || "",
+          entryId: effectiveDoc.entryId || docId,
+          refLabel: effectiveDoc.refLabel || ""
         });
       }
-      if (docData.parentAuthorUid && !notified.has(docData.parentAuthorUid)) {
-        notified.add(docData.parentAuthorUid);
-        const verb = docData.parentKind === "h"
+      if (effectiveDoc.parentAuthorUid && !notified.has(effectiveDoc.parentAuthorUid)) {
+        notified.add(effectiveDoc.parentAuthorUid);
+        const verb = effectiveDoc.parentKind === "h"
           ? "הגיב לחידוש/מאמר שלך"
-          : (docData.replyToReplyId ? "הגיב בדיון על השאלה שלך" : "ענה לשאלה שלך");
-        sendNotification(docData.parentAuthorUid, {
+          : (effectiveDoc.replyToReplyId ? "הגיב בדיון על השאלה שלך" : "ענה לשאלה שלך");
+        sendNotification(effectiveDoc.parentAuthorUid, {
           type: "reply",
           title: actor + " " + verb,
           body: notifBody,
           targetHash,
           targetId: docId,
-          unitKey: docData.unitKey || "",
-          entryId: docData.entryId || docId,
-          refLabel: docData.refLabel || ""
+          unitKey: effectiveDoc.unitKey || "",
+          entryId: effectiveDoc.entryId || docId,
+          refLabel: effectiveDoc.refLabel || ""
         });
       }
     }
@@ -1545,10 +1674,18 @@ const CloudService = (() => {
     ]);
     const list = [];
     if (eSnap) {
-      eSnap.forEach(doc => list.push({ id: doc.id, itemType: "entry", ...doc.data() }));
+      eSnap.forEach(doc => {
+        const raw = { id: doc.id, itemType: "entry", ...doc.data() };
+        maybeHealDocCoords("entries", raw);
+        list.push(normalizeDocCoords(raw));
+      });
     }
     if (rSnap) {
-      rSnap.forEach(doc => list.push({ id: doc.id, itemType: "reply", ...doc.data() }));
+      rSnap.forEach(doc => {
+        const raw = { id: doc.id, itemType: "reply", ...doc.data() };
+        maybeHealDocCoords("replies", raw);
+        list.push(normalizeDocCoords(raw));
+      });
     }
     const timeKey = targetStatus === "approved" ? "approvedAt" : "rejectedAt";
     list.sort((a, b) => {
@@ -2169,13 +2306,13 @@ const CloudService = (() => {
             totalReceived += n;
           }
         }
-        const entryObj = {
+        const entryObj = normalizeDocCoords({
           id: doc.id,
           itemType,
           ...d,
           totalReactions: itemTotal,
           incomingReplies: itemType === "entry" ? (incomingByEntry.get(doc.id) || []) : []
-        };
+        });
         items.push(entryObj);
 
         for (const [k, uList] of Object.entries(rUsers)) {
@@ -2222,7 +2359,11 @@ const CloudService = (() => {
     try {
       const snap = await db.collection("entries").where("status", "==", "approved").limit(80).get();
       const list = [];
-      snap.forEach(doc => list.push({ id: doc.id, ...doc.data() }));
+      snap.forEach(doc => {
+        const raw = { id: doc.id, ...doc.data() };
+        maybeHealDocCoords("entries", raw);
+        list.push(normalizeDocCoords(raw));
+      });
       list.sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
       return list;
     } catch {
@@ -2233,6 +2374,8 @@ const CloudService = (() => {
   return {
     init: safeInit,
     isReady,
+    parseUnitCoords,
+    normalizeDocCoords,
     getAuthState,
     onAuthChange,
     onPendingChange,
