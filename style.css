@@ -2027,6 +2027,236 @@ button:disabled {
   user-select: none;
 }
 
+.editor-subject-wrap {
+  display: block;
+  margin-bottom: 10px;
+}
+
+.editor-subject-wrap[hidden] {
+  display: none !important;
+}
+
+.editor-subject-wrap > span {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--primary);
+  margin-bottom: 5px;
+}
+
+/* Collapsible Question & Chiddush/Article Cards */
+.list-expand-bar {
+  display: flex;
+  justify-content: flex-end;
+  margin: 8px 0 4px;
+}
+
+.quiet-expand-btn {
+  padding: 3px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  transition: background 0.13s, color 0.13s, border-color 0.13s;
+}
+
+.quiet-expand-btn:hover {
+  background: var(--soft);
+  color: var(--primary);
+  border-color: var(--line-strong);
+}
+
+.collapsible-entry {
+  padding: 0;
+  overflow: hidden;
+}
+
+.collapsible-card-head {
+  padding: 13px 15px;
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+
+.collapsible-card-head:hover {
+  background: var(--soft);
+}
+
+.collapsible-card-head:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+
+.collapsible-entry.is-expanded > .collapsible-card-head {
+  border-bottom: 1px solid var(--line);
+  background: var(--paper);
+}
+
+.collapsible-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.collapsible-top-row .entry-head {
+  margin-bottom: 0;
+}
+
+.reply-count-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: var(--soft);
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
+
+.collapsible-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  color: var(--muted);
+  flex-shrink: 0;
+  transition: transform 0.18s ease;
+}
+
+.collapsible-chevron svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.collapsible-card-head.is-open .collapsible-chevron {
+  transform: rotate(180deg);
+  color: var(--primary);
+}
+
+.collapsible-subject {
+  margin: 2px 0 4px;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.45;
+  color: var(--primary);
+}
+
+.collapsible-card-body {
+  padding: 13px 15px 14px;
+}
+
+/* Answer Branches (Single Clean Vertical Guide Line — Mobile-Friendly) */
+.answer-branch {
+  margin-top: 10px;
+}
+
+.branch-replies {
+  margin: 6px 6px 0 0;
+  padding-right: 12px;
+  border-right: 2px solid var(--line-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.branch-reply {
+  background: var(--white);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.branch-reply.is-pending {
+  background: #FEFBF3;
+  border-color: rgba(180, 138, 62, 0.55);
+}
+
+.branch-reply-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 5px;
+}
+
+.reply-to-label {
+  display: inline-flex;
+  align-items: center;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--primary);
+  background: var(--soft);
+  padding: 2px 8px;
+  border-radius: 6px;
+}
+
+/* Author Thanks Badge on Chiddush/Article Comments */
+.author-thanks-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: var(--gold-soft);
+  color: var(--gold);
+  border: 1px solid rgba(180, 138, 62, 0.45);
+}
+
+.admin-card-subject {
+  margin: 4px 0 6px;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--primary);
+}
+
+:root[data-theme="night"] .collapsible-subject,
+:root[data-theme="night"] .admin-card-subject,
+:root[data-theme="night"] .editor-subject-wrap > span {
+  color: var(--gold-light);
+}
+
+:root[data-theme="night"] .collapsible-card-head:hover {
+  background: #2B251E;
+}
+
+:root[data-theme="night"] .collapsible-entry.is-expanded > .collapsible-card-head {
+  background: #25201A;
+}
+
+:root[data-theme="night"] .branch-reply {
+  background: var(--white);
+  border-color: var(--line);
+}
+
+:root[data-theme="night"] .branch-reply.is-pending {
+  background: #2B241A;
+  border-color: rgba(207, 162, 82, 0.65);
+}
+
+:root[data-theme="night"] .reply-to-label,
+:root[data-theme="night"] .reply-count-pill {
+  background: var(--soft);
+  color: #D9E4F2;
+  border-color: var(--line-strong);
+}
+
+:root[data-theme="night"] .author-thanks-badge {
+  background: var(--gold-soft);
+  color: var(--gold-light);
+  border-color: rgba(207, 162, 82, 0.55);
+}
+
 /* Distinct Quoted Block ("שאל על הציטוט הזה") */
 .quoted-block {
   background: #EEF4FB;

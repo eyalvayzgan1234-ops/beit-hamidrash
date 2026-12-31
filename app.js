@@ -3925,7 +3925,8 @@ const REACTION_LABELS={
   mahalach:"מהלך אדיר / חידוש עצום",
   sfatayim:"שפתיים יישק!",
   chidushYafe:"חידוש יפה",
-  maamarYafe:"מאמר יפה"
+  maamarYafe:"מאמר יפה",
+  todahRaba:"תודה רבה"
 };
 
 let personalAreaState={uid:null,tab:"messages",msgSubTab:"list",innovFilter:"all",trackerCorpus:"bavli",trackerTanakhView:"books",openTractate:"",activity:null,nameRequests:[]};
@@ -4985,6 +4986,7 @@ function renderAdminPendingTab(bodyEl){
       }
     }
     card.append(head);
+    if(item.title)card.append(node("h4","admin-card-subject",stripEmojis(item.title)));
     const qBlock=renderQuoteBlock(item.quote);
     if(qBlock)card.append(qBlock);
     card.append(renderFormattedBody(item));
@@ -5047,6 +5049,7 @@ async function renderAdminHistoryTab(bodyEl,targetStatus){
       head.append(node("span","admin-source-chip","מקור: "+refLbl));
       card.append(head);
 
+      if(item.title)card.append(node("h4","admin-card-subject",stripEmojis(item.title)));
       const qBlock=renderQuoteBlock(item.quote);
       if(qBlock)card.append(qBlock);
       card.append(renderFormattedBody(item));
@@ -5217,6 +5220,36 @@ function isOpenTzarich(e){
   return Boolean(e.tzarichIyun&&!e.wasTzarichResolved);
 }
 
+const chevronDownSvg='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+const expandedQuestionIds=new Set();
+const expandedChidushIds=new Set();
+
+function getEntryTitle(entry,maxLen=84){
+  const t=stripEmojis(String(entry?.title||"").replace(/\s+/g," ")).trim();
+  if(t)return t;
+  return entrySnippet(entry,maxLen)||"ללא נושא";
+}
+
+function makeCollapsibleHeader(card,isOpen,onToggle,buildInner){
+  const head=node("div","collapsible-card-head"+(isOpen?" is-open":""));
+  head.setAttribute("role","button");
+  head.setAttribute("tabindex","0");
+  head.setAttribute("aria-expanded",String(isOpen));
+  head.addEventListener("click",ev=>{
+    if(ev.target.closest("a, button"))return;
+    onToggle();
+  });
+  head.addEventListener("keydown",ev=>{
+    if(ev.target!==head)return;
+    if(ev.key==="Enter"||ev.key===" "){
+      ev.preventDefault();
+      onToggle();
+    }
+  });
+  buildInner(head);
+  card.append(head);
+}
+
 function ensureUnitCloudSubscription(){
   const key=currentKey();
   if(!key||typeof CloudService==="undefined"||!CloudService.isReady())return;
@@ -5224,6 +5257,8 @@ function ensureUnitCloudSubscription(){
   cloudUnitKey=key;
   cloudEntries=[];
   cloudLoaded=false;
+  expandedQuestionIds.clear();
+  expandedChidushIds.clear();
   CloudService.subscribeUnit(key,(entries,loaded)=>{
     if(currentKey()!==key)return;
     cloudEntries=entries;
@@ -5286,8 +5321,8 @@ function renderDiscussionsTab(panel){
     const matchIn=list=>list.find(e=>e.id===pendingFocusItemId||(e.replies||[]).some(r=>r.id===pendingFocusItemId));
     const hitTz=matchIn(tzarichList);
     const hitReg=matchIn(regularList);
-    if(hitTz){qFilter="tzarich";revealedQuestions.add(hitTz.id);}
-    else if(hitReg){qFilter="regular";revealedQuestions.add(hitReg.id);}
+    if(hitTz){qFilter="tzarich";revealedQuestions.add(hitTz.id);expandedQuestionIds.add(hitTz.id);}
+    else if(hitReg){qFilter="regular";revealedQuestions.add(hitReg.id);expandedQuestionIds.add(hitReg.id);}
   }
 
   const topBar=node("div","clean-learner-bar");
@@ -5342,47 +5377,95 @@ function renderDiscussionsTab(panel){
     return;
   }
 
+  // כפתור קטן ועדין "פתח הכל / סגור הכל" בראש רשימת השאלות
+  const allOpen=shown.every(e=>expandedQuestionIds.has(e.id));
+  const listTools=node("div","list-expand-bar");
+  listTools.append(
+    button(allOpen?"סגור הכל":"פתח הכל","quiet-expand-btn",()=>{
+      if(allOpen){
+        for(const item of shown)expandedQuestionIds.delete(item.id);
+      }else{
+        for(const item of shown)expandedQuestionIds.add(item.id);
+      }
+      updatePanel();
+    })
+  );
+  panel.append(listTools);
+
   for(const e of shown){
     const isPending=e.status==="pending";
-    const card=node("article","entry"+(isPending?" is-pending":""));
-    card.dataset.entryId=e.id;
-    if(isPending||e.wasTzarichResolved||isOpenTzarich(e)){
-      const eh=node("div","entry-head");
-      if(isPending)eh.append(node("span","status-tag pending-tag","ממתין לאישור"));
-      if(e.wasTzarichResolved)eh.append(node("span","status-tag resolved-tag","הייתה צ״ע • יושבה"));
-      else if(isOpenTzarich(e))eh.append(node("span","status-tag tzarich-tag","צריך עיון"));
-      card.append(eh);
-    }
-    const qBlock=renderQuoteBlock(e.quote);
-    if(qBlock)card.append(qBlock);
-    card.append(
-      renderFormattedBody(e),
-      renderAuthorMeta(e.authorName||e.author,e.authorUid,e.authorRank,"",e)
-    );
+    const isOpen=expandedQuestionIds.has(e.id);
+    const replies=e.replies||[];
+    const replyCountLbl=replies.length===0?"אין תשובות":replies.length===1?"תשובה אחת":replies.length+" תשובות";
 
-    // 2-tier Question Reactions: "מצטרף לקושיה" (quiet) & "צריך עיון גדול" (gold)
+    const card=node("article","entry collapsible-entry"+(isPending?" is-pending":"")+(isOpen?" is-expanded":" is-collapsed"));
+    card.dataset.entryId=e.id;
+
+    makeCollapsibleHeader(card,isOpen,()=>{
+      if(expandedQuestionIds.has(e.id))expandedQuestionIds.delete(e.id);
+      else expandedQuestionIds.add(e.id);
+      updatePanel();
+    },head=>{
+      const topRow=node("div","collapsible-top-row");
+      const tags=node("div","entry-head");
+      if(isPending)tags.append(node("span","status-tag pending-tag","ממתין לאישור"));
+      if(e.wasTzarichResolved)tags.append(node("span","status-tag resolved-tag","הייתה צ״ע • יושבה"));
+      else if(isOpenTzarich(e))tags.append(node("span","status-tag tzarich-tag","צריך עיון"));
+      tags.append(node("span","reply-count-pill",replyCountLbl));
+      const chev=node("span","collapsible-chevron");
+      chev.innerHTML=chevronDownSvg;
+      topRow.append(tags,chev);
+
+      const subj=node("h3","collapsible-subject",getEntryTitle(e));
+      const meta=renderAuthorMeta(e.authorName||e.author,e.authorUid,e.authorRank,"",e);
+      head.append(topRow,subj,meta);
+    });
+
+    if(!isOpen){
+      panel.append(card);
+      continue;
+    }
+
+    const bodyWrap=node("div","collapsible-card-body");
+    const qBlock=renderQuoteBlock(e.quote);
+    if(qBlock)bodyWrap.append(qBlock);
+    bodyWrap.append(renderFormattedBody(e));
+
+    // 2-tier exclusive Question Reactions: "מצטרף לקושיה" & "צריך עיון גדול"
     if(!isPending){
       const qReacts=node("div","react-row");
       qReacts.append(
         makeCloudReactionButton("entries",e,"mitztaref","מצטרף לקושיה",""),
         makeCloudReactionButton("entries",e,"tzarichGadol","צריך עיון גדול","react-gold")
       );
-      card.append(qReacts);
+      bodyWrap.append(qReacts);
     }
 
-    if(isPending)renderInlineModerationControls(card,"entry",e.id);
+    if(isPending)renderInlineModerationControls(bodyWrap,"entry",e.id);
 
-    // Replies (respecting Clean Learner spoiler-free mode!)
-    const replies=e.replies||[];
+    // Answer Branches (שקלא וטריא המשכי — כל תשובה ענף משלה עם תגובות בקו אנכי נקי)
     const hideReplies=cleanLearnerMode&&replies.length>0&&!revealedQuestions.has(e.id);
     if(hideReplies){
       const revealBtn=button("הצג תשובות ("+replies.length+")","reveal-replies-btn",()=>{
         revealedQuestions.add(e.id);
         updatePanel();
       });
-      card.append(revealBtn);
-    }else{
+      bodyWrap.append(revealBtn);
+    }else if(replies.length){
+      const rootIds=new Set(replies.filter(r=>!r.branchRootId).map(r=>r.id));
+      const rootAnswers=[];
+      const branchMap=new Map();
       for(const r of replies){
+        if(!r.branchRootId||!rootIds.has(r.branchRootId)){
+          rootAnswers.push(r);
+        }else{
+          if(!branchMap.has(r.branchRootId))branchMap.set(r.branchRootId,[]);
+          branchMap.get(r.branchRootId).push(r);
+        }
+      }
+
+      for(const r of rootAnswers){
+        const branch=node("div","answer-branch");
         const rPending=r.status==="pending";
         const reply=node("div","reply"+(rPending?" is-pending":""));
         reply.dataset.replyId=r.id;
@@ -5410,6 +5493,9 @@ function renderDiscussionsTab(panel){
           rFoot.append(rReacts);
         }
         const rTools=node("div","reply-footer-tools");
+        if(st.signedIn&&!rPending&&!isPending){
+          rTools.append(button("הגב לתשובה זו","text-btn",()=>openEditorWithRules("replyToReply",{parentEntry:e,targetReply:r})));
+        }
         const canEditReply=st.signedIn&&(r.authorUid===st.user?.uid||st.isAdmin);
         if(canEditReply){
           rTools.append(button("עריכה","text-btn",()=>editNote("editReply",r)));
@@ -5418,7 +5504,48 @@ function renderDiscussionsTab(panel){
         rFoot.append(rTools);
         reply.append(rFoot);
         if(rPending)renderInlineModerationControls(reply,"reply",r.id);
-        card.append(reply);
+        branch.append(reply);
+
+        // תגובות המשך בענף התשובה — בקו אנכי עדין בצד ללא הזחה מצטברת
+        const subReplies=branchMap.get(r.id)||[];
+        if(subReplies.length){
+          const subList=node("div","branch-replies");
+          for(const sr of subReplies){
+            const srPending=sr.status==="pending";
+            const subCard=node("div","branch-reply"+(srPending?" is-pending":""));
+            subCard.dataset.replyId=sr.id;
+
+            const srTop=node("div","branch-reply-top");
+            if(srPending)srTop.append(node("span","status-tag pending-tag","ממתין לאישור"));
+            const replyTargetName=stripEmojis(sr.replyToAuthorName||r.authorName||"לומד");
+            srTop.append(node("span","reply-to-label","בתגובה ל"+replyTargetName));
+            subCard.append(srTop);
+
+            const srQuote=renderQuoteBlock(sr.quote);
+            if(srQuote)subCard.append(srQuote);
+            subCard.append(
+              renderFormattedBody(sr),
+              renderAuthorMeta(sr.authorName||sr.author,sr.authorUid,sr.authorRank,"",sr)
+            );
+
+            const srFoot=node("div","reply-footer");
+            const srTools=node("div","reply-footer-tools");
+            if(st.signedIn&&!srPending&&!isPending){
+              srTools.append(button("הגב","text-btn",()=>openEditorWithRules("replyToReply",{parentEntry:e,targetReply:sr})));
+            }
+            const canEditSub=st.signedIn&&(sr.authorUid===st.user?.uid||st.isAdmin);
+            if(canEditSub){
+              srTools.append(button("עריכה","text-btn",()=>editNote("editReply",sr)));
+            }
+            srTools.append(button("דיווח","quiet-report-btn",()=>openReportDialog("תגובה בדיון ("+refName(active)+")",{type:"reply",entryId:e.id,replyId:sr.id})));
+            srFoot.append(srTools);
+            subCard.append(srFoot);
+            if(srPending)renderInlineModerationControls(subCard,"reply",sr.id);
+            subList.append(subCard);
+          }
+          branch.append(subList);
+        }
+        bodyWrap.append(branch);
       }
     }
 
@@ -5448,7 +5575,8 @@ function renderDiscussionsTab(panel){
     );
 
     actions.append(mainActs,quietActs);
-    card.append(actions);
+    bodyWrap.append(actions);
+    card.append(bodyWrap);
     panel.append(card);
   }
   applyPendingFocusHighlight(panel);
@@ -5462,7 +5590,7 @@ function renderChidushimTab(panel){
 
   if(pendingFocusItemId&&cloudLoaded){
     const hit=allH.find(e=>e.id===pendingFocusItemId||(e.replies||[]).some(r=>r.id===pendingFocusItemId));
-    if(hit){hFilter="all";}
+    if(hit){hFilter="all";expandedChidushIds.add(hit.id);}
   }
 
   const filterBar=node("div","sub-filter-bar");
@@ -5498,18 +5626,42 @@ function renderChidushimTab(panel){
   for(const e of shown){
     const isArticle=e.subKind==="article";
     const isPending=e.status==="pending";
-    const card=node("article","entry"+(isPending?" is-pending":""));
+    const isOpen=expandedChidushIds.has(e.id);
+    const replies=e.replies||[];
+
+    const card=node("article","entry collapsible-entry"+(isPending?" is-pending":"")+(isOpen?" is-expanded":" is-collapsed"));
     card.dataset.entryId=e.id;
-    const eh=node("div","entry-head");
-    eh.append(node("span","status-tag "+(isArticle?"kind-article":"kind-chidush"),isArticle?"מאמר":"חידוש"));
-    if(isPending)eh.append(node("span","status-tag pending-tag","ממתין לאישור"));
-    card.append(eh);
+
+    makeCollapsibleHeader(card,isOpen,()=>{
+      if(expandedChidushIds.has(e.id))expandedChidushIds.delete(e.id);
+      else expandedChidushIds.add(e.id);
+      updatePanel();
+    },head=>{
+      const topRow=node("div","collapsible-top-row");
+      const tags=node("div","entry-head");
+      tags.append(node("span","status-tag "+(isArticle?"kind-article":"kind-chidush"),isArticle?"מאמר":"חידוש"));
+      if(isPending)tags.append(node("span","status-tag pending-tag","ממתין לאישור"));
+      if(replies.length>0){
+        tags.append(node("span","reply-count-pill",replies.length===1?"תגובה אחת":replies.length+" תגובות"));
+      }
+      const chev=node("span","collapsible-chevron");
+      chev.innerHTML=chevronDownSvg;
+      topRow.append(tags,chev);
+
+      const subj=node("h3","collapsible-subject",getEntryTitle(e));
+      const meta=renderAuthorMeta(e.authorName||e.author,e.authorUid,e.authorRank,"",e);
+      head.append(topRow,subj,meta);
+    });
+
+    if(!isOpen){
+      panel.append(card);
+      continue;
+    }
+
+    const bodyWrap=node("div","collapsible-card-body");
     const eQuote=renderQuoteBlock(e.quote);
-    if(eQuote)card.append(eQuote);
-    card.append(
-      renderFormattedBody(e),
-      renderAuthorMeta(e.authorName||e.author,e.authorUid,e.authorRank,"",e)
-    );
+    if(eQuote)bodyWrap.append(eQuote);
+    bodyWrap.append(renderFormattedBody(e));
 
     // Quick reaction button matching the entry type ("חידוש יפה" / "מאמר יפה")
     if(!isPending){
@@ -5519,27 +5671,37 @@ function renderChidushimTab(panel){
           ? makeCloudReactionButton("entries",e,"maamarYafe","מאמר יפה","react-gold")
           : makeCloudReactionButton("entries",e,"chidushYafe","חידוש יפה","")
       );
-      card.append(hReacts);
+      bodyWrap.append(hReacts);
     }
 
-    if(isPending)renderInlineModerationControls(card,"entry",e.id);
+    if(isPending)renderInlineModerationControls(bodyWrap,"entry",e.id);
 
-    for(const r of e.replies||[]){
+    for(const r of replies){
       const rPending=r.status==="pending";
       const reply=node("div","reply"+(rPending?" is-pending":""));
       reply.dataset.replyId=r.id;
-      if(rPending){
+      const isAuthorThanked=Boolean(
+        r.authorThanked
+        ||(e.authorUid&&Array.isArray(r.reactionUsers?.todahRaba)&&r.reactionUsers.todahRaba.includes(e.authorUid))
+      );
+      if(rPending||isAuthorThanked){
         const rh=node("div","entry-head");
-        rh.append(node("span","status-tag pending-tag","ממתין לאישור"));
+        if(rPending)rh.append(node("span","status-tag pending-tag","ממתין לאישור"));
+        if(isAuthorThanked)rh.append(node("span","author-thanks-badge","יישר כוח מהמחבר"));
         reply.append(rh);
       }
       const rQuote=renderQuoteBlock(r.quote);
       if(rQuote)reply.append(rQuote);
-      reply.append(renderFormattedBody(r));
-      const rFoot=node("div","reply-footer");
-      rFoot.append(
+      reply.append(
+        renderFormattedBody(r),
         renderAuthorMeta(r.authorName||r.author,r.authorUid,r.authorRank,"",r)
       );
+      const rFoot=node("div","reply-footer");
+      if(!rPending){
+        const rReacts=node("div","react-row");
+        rReacts.append(makeCloudReactionButton("replies",r,"todahRaba","תודה רבה","react-thanks"));
+        rFoot.append(rReacts);
+      }
       const rTools=node("div","reply-footer-tools");
       const canEditReply=st.signedIn&&(r.authorUid===st.user?.uid||st.isAdmin);
       if(canEditReply){
@@ -5549,8 +5711,9 @@ function renderChidushimTab(panel){
       rFoot.append(rTools);
       reply.append(rFoot);
       if(rPending)renderInlineModerationControls(reply,"reply",r.id);
-      card.append(reply);
+      bodyWrap.append(reply);
     }
+
     const actions=node("div","entry-actions");
     const mainActs=node("div","entry-actions-main");
     if(st.signedIn&&!isPending){
@@ -5566,7 +5729,8 @@ function renderChidushimTab(panel){
       button("דיווח","quiet-report-btn",()=>openReportDialog((isArticle?"מאמר":"חידוש")+" ("+refName(active)+")",{type:"chidush",entryId:e.id}))
     );
     actions.append(mainActs,quietActs);
-    card.append(actions);
+    bodyWrap.append(actions);
+    card.append(bodyWrap);
     panel.append(card);
   }
   applyPendingFocusHighlight(panel);
@@ -5869,18 +6033,39 @@ function openEditorWithRules(mode,e=null,prefill=null){
 
 function editNote(mode,e=null,prefill=null){
   const isEditingExisting=(mode==="edit"||mode==="editReply");
+  const isReplyMode=(mode==="reply"||mode==="replyToReply"||mode==="editReply");
   editing={mode,e,key:currentKey(),kind:panelTab};
   savedEditorRange=null;
-  $("editTitle").textContent=mode==="reply"
-    ? (panelTab==="q"?"הוספת תשובה":"הוספת תגובה")
-    : mode==="editReply"
-      ? (panelTab==="q"?"עריכת תשובה":"עריכת תגובה")
-      : mode==="edit"
-        ? (panelTab==="q"?"עריכת שאלה":"עריכת חידוש / מאמר")
-        : panelTab==="q"?"שאלה חדשה":"הוספת חידוש או מאמר";
+  $("editTitle").textContent=mode==="replyToReply"
+    ? ("תגובה ל"+stripEmojis(e?.targetReply?.authorName||"לומד"))
+    : mode==="reply"
+      ? (panelTab==="q"?"הוספת תשובה":"הוספת תגובה")
+      : mode==="editReply"
+        ? (panelTab==="q"?"עריכת תשובה":"עריכת תגובה")
+        : mode==="edit"
+          ? (panelTab==="q"?"עריכת שאלה":"עריכת חידוש / מאמר")
+          : panelTab==="q"?"שאלה חדשה":"הוספת חידוש או מאמר";
   const editorDlg=$("editor");
   if(editorDlg){
-    editorDlg.classList.toggle("editor-wide",panelTab==="h"&&mode!=="reply"&&mode!=="editReply");
+    editorDlg.classList.toggle("editor-wide",panelTab==="h"&&!isReplyMode);
+  }
+
+  const subjWrap=$("editSubjectWrap");
+  const subjLabel=$("editSubjectLabel");
+  const subjInput=$("editSubject");
+  const needSubject=!isReplyMode;
+  if(subjWrap&&subjInput){
+    subjWrap.hidden=!needSubject;
+    subjInput.required=needSubject;
+    if(needSubject){
+      if(subjLabel)subjLabel.textContent=panelTab==="q"?"נושא השאלה":"נושא";
+      subjInput.placeholder=panelTab==="q"
+        ? "כמה מילים שמתארות את רעיון השאלה..."
+        : "נושא או כותרת קצרה לחידוש / למאמר...";
+      subjInput.value=mode==="edit"?stripEmojis(e?.title||""):stripEmojis(prefill?.title||"");
+    }else{
+      subjInput.value="";
+    }
   }
 
   const richBox=$("editRichText");
@@ -5928,7 +6113,7 @@ function editNote(mode,e=null,prefill=null){
   }
 
   const subWrap=$("editSubKindWrap");
-  const showSub=(panelTab==="h"&&mode!=="reply"&&mode!=="editReply");
+  const showSub=(panelTab==="h"&&!isReplyMode);
   if(subWrap){
     subWrap.hidden=!showSub;
     if(showSub){
@@ -5939,7 +6124,9 @@ function editNote(mode,e=null,prefill=null){
   }
 
   $("editor").showModal();
-  if(richBox){
+  if(needSubject&&subjInput&&!subjInput.value){
+    subjInput.focus();
+  }else if(richBox){
     richBox.focus();
     updateToolbarActiveStates();
   }
@@ -5952,6 +6139,16 @@ $("editForm").onsubmit=async ev=>{
     showToast("יש להתחבר עם גוגל כדי לשמור.");
     return;
   }
+  const {mode,e,key,kind}=editing;
+  const isReplyMode=(mode==="reply"||mode==="replyToReply"||mode==="editReply");
+  const subjInput=$("editSubject");
+  const subjectText=!isReplyMode?stripEmojis(subjInput?.value||"").trim():"";
+  if(!isReplyMode&&!subjectText){
+    showToast(kind==="q"?"נא להזין נושא לשאלה.":"נא להזין נושא לחידוש או למאמר.");
+    subjInput?.focus();
+    return;
+  }
+
   const richBox=$("editRichText");
   const safeFrag=richBox?sanitizeDomToSafeFragment(richBox):document.createDocumentFragment();
   const {html,text}=serializeSafeFragment(safeFrag);
@@ -5960,7 +6157,6 @@ $("editForm").onsubmit=async ev=>{
     richBox?.focus();
     return;
   }
-  const {mode,e,key,kind}=editing;
   const subChecked=document.querySelector('input[name="editSubKind"]:checked');
   const payload={
     unitKey:key,
@@ -5969,7 +6165,8 @@ $("editForm").onsubmit=async ev=>{
     chapter:active?.chapter||1,
     verse:active?.verse||1,
     kind,
-    subKind:(kind==="h"&&mode!=="reply"&&mode!=="editReply")?(subChecked?subChecked.value:"chidush"):"",
+    subKind:(kind==="h"&&!isReplyMode)?(subChecked?subChecked.value:"chidush"):"",
+    title:subjectText,
     text,
     html,
     format:{font:"normal",size:2},
@@ -5986,16 +6183,35 @@ $("editForm").onsubmit=async ev=>{
     }else if(mode==="editReply"){
       await CloudService.updateReplyContent(e.id,payload);
       showToast(kind==="q"?"התשובה עודכנה.":"התגובה עודכנה.");
+    }else if(mode==="replyToReply"){
+      const res=await CloudService.createReply(e.parentEntry,payload,e.targetReply);
+      if(e.parentEntry?.id){
+        revealedQuestions.add(e.parentEntry.id);
+        expandedQuestionIds.add(e.parentEntry.id);
+      }
+      showToast(res.status==="pending"
+        ? "התגובה נשלחה וממתינה לאישור משיב או מנהל בית המדרש."
+        : "התגובה פורסמה בענף התשובה.");
     }else if(mode==="reply"){
       const res=await CloudService.createReply(e,payload);
-      if(e.id)revealedQuestions.add(e.id);
+      if(e.id){
+        revealedQuestions.add(e.id);
+        if(kind==="q")expandedQuestionIds.add(e.id);
+        else expandedChidushIds.add(e.id);
+      }
       showToast(res.status==="pending"
         ? "התגובה נשלחה וממתינה לאישור משיב או מנהל בית המדרש."
         : "התגובה פורסמה.");
     }else{
       const res=await CloudService.createEntry(payload);
-      if(kind==="q")qFilter="regular";
-      if(kind==="h"&&hFilter!=="all")hFilter=payload.subKind||"chidush";
+      if(kind==="q"){
+        qFilter="regular";
+        if(res?.id)expandedQuestionIds.add(res.id);
+      }
+      if(kind==="h"){
+        if(hFilter!=="all")hFilter=payload.subKind||"chidush";
+        if(res?.id)expandedChidushIds.add(res.id);
+      }
       showToast(res.status==="pending"
         ? "ההודעה נשלחה וממתינה לאישור משיב או מנהל בית המדרש."
         : "פורסם בבית המדרש.");
@@ -6229,7 +6445,7 @@ if(richEditorEl){
   });
 }
 
-for(const inputId of ["reportText","profileName"]){
+for(const inputId of ["editSubject","reportText","profileName"]){
   const el=$(inputId);
   if(!el)continue;
   el.addEventListener("input",()=>{

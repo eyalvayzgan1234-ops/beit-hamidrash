@@ -562,7 +562,7 @@ const CloudService = (() => {
     } catch {}
   }
 
-  /* ---------- Reaction Labels & Internal Notifications ---------- */
+  /* ---------- Reaction Labels & Exclusive Reaction Groups ---------- */
   const REACTION_DISPLAY_NAMES = {
     mitztaref: "מצטרף לקושיה",
     tzarichGadol: "צריך עיון גדול",
@@ -570,8 +570,22 @@ const CloudService = (() => {
     mahalach: "מהלך אדיר / חידוש עצום",
     sfatayim: "שפתיים יישק!",
     chidushYafe: "חידוש יפה",
-    maamarYafe: "מאמר יפה"
+    maamarYafe: "מאמר יפה",
+    todahRaba: "תודה רבה"
   };
+
+  const EXCLUSIVE_REACTION_GROUPS = [
+    ["mitztaref", "tzarichGadol"],
+    ["yishavta", "mahalach", "sfatayim"],
+    ["chidushYafe", "maamarYafe"]
+  ];
+
+  function getExclusiveSiblings(reactionKey) {
+    for (const grp of EXCLUSIVE_REACTION_GROUPS) {
+      if (grp.includes(reactionKey)) return grp.filter(k => k !== reactionKey);
+    }
+    return [];
+  }
 
   function buildTargetHashForDoc(docData, focusId) {
     const unitParts = String(docData?.unitKey || "").split(":");
@@ -880,6 +894,7 @@ const CloudService = (() => {
       tzarichIyun: false,
       wasTzarichResolved: false,
       settledReplyId: "",
+      title: cleanName(payload.title || "", "").slice(0, 120),
       text: payload.text,
       html: payload.html || "",
       format: payload.format || { font: "normal", size: 2 },
@@ -925,6 +940,7 @@ const CloudService = (() => {
     if (!isReady() || !st.signedIn) throw new Error("יש להתחבר עם גוגל.");
     const nowTs = firebase.firestore.FieldValue.serverTimestamp();
     const patch = {
+      title: cleanName(payload.title || "", "").slice(0, 120),
       text: payload.text,
       html: payload.html || "",
       format: payload.format || { font: "normal", size: 2 },
@@ -946,6 +962,7 @@ const CloudService = (() => {
     if (!isReady() || !st.signedIn) throw new Error("יש להתחבר עם גוגל.");
     const nowTs = firebase.firestore.FieldValue.serverTimestamp();
     const patch = {
+      title: cleanName(payload.title || "", "").slice(0, 120),
       text: payload.text,
       html: payload.html || "",
       format: payload.format || { font: "normal", size: 2 },
@@ -959,7 +976,7 @@ const CloudService = (() => {
     await db.collection("replies").doc(replyId).update(patch);
   }
 
-  async function createReply(parentEntry, payload) {
+  async function createReply(parentEntry, payload, targetReply = null) {
     const st = getAuthState();
     if (!isReady() || !st.signedIn) throw new Error("יש להתחבר עם גוגל כדי להוסיף תשובה או תגובה.");
 
@@ -974,8 +991,17 @@ const CloudService = (() => {
 
     const status = st.canAutoPublish ? "approved" : "pending";
     const nowTs = firebase.firestore.FieldValue.serverTimestamp();
+    const branchRootId = targetReply ? (targetReply.branchRootId || targetReply.id || "") : "";
+    const replyToReplyId = targetReply ? (targetReply.id || "") : "";
+    const replyToAuthorUid = targetReply ? (targetReply.authorUid || "") : "";
+    const replyToAuthorName = targetReply ? cleanName(targetReply.authorName || targetReply.author || "", "") : "";
+
     const docData = {
       entryId: parentEntry.id,
+      branchRootId,
+      replyToReplyId,
+      replyToAuthorUid,
+      replyToAuthorName,
       unitKey: coords.unitKey,
       partId: coords.partId,
       chapter: coords.chapter,
@@ -1006,15 +1032,36 @@ const CloudService = (() => {
     const ref = await db.collection("replies").add(docData);
     await bumpOwnStat("messages", 1);
 
-    if (status === "approved" && parentEntry.authorUid && parentEntry.authorUid !== st.user.uid) {
-      const actionVerb = docData.parentKind === "h" ? "הגיב לחידוש/מאמר שלך" : "ענה לשאלה שלך";
-      sendNotification(parentEntry.authorUid, {
-        type: "reply",
-        title: docData.authorName + " " + actionVerb,
-        body: (docData.refLabel ? docData.refLabel + " · " : "") + shortNotifText(docData.text),
-        targetHash: buildTargetHashForDoc(docData, ref.id),
-        targetId: ref.id
-      });
+    if (status === "approved") {
+      const notified = new Set([st.user.uid]);
+      const targetHash = buildTargetHashForDoc(docData, ref.id);
+      const notifBody = (docData.refLabel ? docData.refLabel + " · " : "") + shortNotifText(docData.text);
+
+      // 1. התראה למחבר התשובה או התגובה שעליה הגיבו
+      if (replyToAuthorUid && !notified.has(replyToAuthorUid)) {
+        notified.add(replyToAuthorUid);
+        sendNotification(replyToAuthorUid, {
+          type: "reply",
+          title: docData.authorName + " הגיב לתגובה שלך",
+          body: notifBody,
+          targetHash,
+          targetId: ref.id
+        });
+      }
+      // 2. התראה גם לבעל השאלה / החידוש המקורי (ללא כפילות)
+      if (parentEntry.authorUid && !notified.has(parentEntry.authorUid)) {
+        notified.add(parentEntry.authorUid);
+        const actionVerb = docData.parentKind === "h"
+          ? "הגיב לחידוש/מאמר שלך"
+          : (replyToReplyId ? "הגיב בדיון על השאלה שלך" : "ענה לשאלה שלך");
+        sendNotification(parentEntry.authorUid, {
+          type: "reply",
+          title: docData.authorName + " " + actionVerb,
+          body: notifBody,
+          targetHash,
+          targetId: ref.id
+        });
+      }
     } else if (status === "pending") {
       notifyAdmins({
         type: "pending_content",
@@ -1040,7 +1087,7 @@ const CloudService = (() => {
     });
   }
 
-  /* ---------- Toggle Torah Reactions (Saved in Firestore + Stats + Notification) ---------- */
+  /* ---------- Toggle Torah Reactions (Exclusive Single Choice per User + Stats + Notification) ---------- */
   async function toggleReaction(collectionName, docId, reactionKey, extraSettleContext = null) {
     const st = getAuthState();
     if (!isReady() || !st.signedIn) {
@@ -1048,7 +1095,9 @@ const CloudService = (() => {
     }
     const uid = st.user.uid;
     const docRef = db.collection(collectionName).doc(docId);
+    const siblings = getExclusiveSiblings(reactionKey);
     let turnedOn = false;
+    let switchedFrom = "";
     let resolvedTzarich = false;
     let targetDocSnapshot = null;
 
@@ -1061,9 +1110,21 @@ const CloudService = (() => {
       const rCounts = { ...(data.reactions || {}) };
       const arr = Array.isArray(rUsers[reactionKey]) ? [...rUsers[reactionKey]] : [];
       const idx = arr.indexOf(uid);
+
       if (idx === -1) {
         arr.push(uid);
         turnedOn = true;
+        // העברה אוטומטית מדרגה אחרת באותה קבוצה (בחירה בלעדית אחת למשתמש)
+        for (const sibKey of siblings) {
+          const sibArr = Array.isArray(rUsers[sibKey]) ? [...rUsers[sibKey]] : [];
+          const sibIdx = sibArr.indexOf(uid);
+          if (sibIdx !== -1) {
+            sibArr.splice(sibIdx, 1);
+            rUsers[sibKey] = sibArr;
+            rCounts[sibKey] = sibArr.length;
+            switchedFrom = sibKey;
+          }
+        }
       } else {
         arr.splice(idx, 1);
         turnedOn = false;
@@ -1076,12 +1137,12 @@ const CloudService = (() => {
         reactionUsers: rUsers
       };
 
-      // If clicking "יישבת לי" on a reply by question owner or moderator, mark reply settled
-      if (collectionName === "replies" && reactionKey === "yishavta" && extraSettleContext) {
+      // If clicking or switching away from "יישבת לי" on a reply by question owner or moderator, sync settledQuestion
+      if (collectionName === "replies" && extraSettleContext && (reactionKey === "yishavta" || switchedFrom === "yishavta")) {
         const { parentEntry } = extraSettleContext;
         const canSettle = st.isModerator || (parentEntry && parentEntry.authorUid === uid);
         if (canSettle) {
-          patch.settledQuestion = turnedOn;
+          patch.settledQuestion = (reactionKey === "yishavta" && turnedOn);
         }
       }
       tx.update(docRef, patch);
@@ -1114,8 +1175,11 @@ const CloudService = (() => {
       });
     }
 
-    await bumpOwnStat("reactions", turnedOn ? 1 : -1);
-    return { turnedOn, resolvedTzarich };
+    const statDelta = turnedOn ? (switchedFrom ? 0 : 1) : -1;
+    if (statDelta !== 0) {
+      await bumpOwnStat("reactions", statDelta);
+    }
+    return { turnedOn, switchedFrom, resolvedTzarich };
   }
 
   /* ---------- Moderation: Approve / Reject Pending Items & Moderation History ---------- */
@@ -1171,15 +1235,35 @@ const CloudService = (() => {
         targetId: docId
       });
     }
-    if (itemType === "reply" && newStatus === "approved" && docData?.parentAuthorUid && docData.parentAuthorUid !== docData.authorUid && docData.parentAuthorUid !== st.user.uid) {
-      const verb = docData.parentKind === "h" ? "הגיב לחידוש/מאמר שלך" : "ענה לשאלה שלך";
-      sendNotification(docData.parentAuthorUid, {
-        type: "reply",
-        title: cleanName(docData.authorName || "לומד") + " " + verb,
-        body: (docData.refLabel ? docData.refLabel + " · " : "") + shortNotifText(docData.text),
-        targetHash: buildTargetHashForDoc(docData, docId),
-        targetId: docId
-      });
+    if (itemType === "reply" && newStatus === "approved" && docData) {
+      const notified = new Set([docData.authorUid, st.user.uid].filter(Boolean));
+      const targetHash = buildTargetHashForDoc(docData, docId);
+      const notifBody = (docData.refLabel ? docData.refLabel + " · " : "") + shortNotifText(docData.text);
+      const actor = cleanName(docData.authorName || "לומד");
+
+      if (docData.replyToAuthorUid && !notified.has(docData.replyToAuthorUid)) {
+        notified.add(docData.replyToAuthorUid);
+        sendNotification(docData.replyToAuthorUid, {
+          type: "reply",
+          title: actor + " הגיב לתגובה שלך",
+          body: notifBody,
+          targetHash,
+          targetId: docId
+        });
+      }
+      if (docData.parentAuthorUid && !notified.has(docData.parentAuthorUid)) {
+        notified.add(docData.parentAuthorUid);
+        const verb = docData.parentKind === "h"
+          ? "הגיב לחידוש/מאמר שלך"
+          : (docData.replyToReplyId ? "הגיב בדיון על השאלה שלך" : "ענה לשאלה שלך");
+        sendNotification(docData.parentAuthorUid, {
+          type: "reply",
+          title: actor + " " + verb,
+          body: notifBody,
+          targetHash,
+          targetId: docId
+        });
+      }
     }
   }
 

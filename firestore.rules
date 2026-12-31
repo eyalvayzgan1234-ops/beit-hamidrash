@@ -213,7 +213,7 @@ service cloud.firestore {
         isModerator()
         /* בעל ההודעה: עריכת תוכן בלבד (ללא שינוי סטטוס וללא העברה לצריך עיון) */
         || (resource.data.authorUid == request.auth.uid
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'html', 'format', 'authorName', 'source', 'quote', 'subKind', 'editedAt', 'updatedAt'])
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'text', 'html', 'format', 'authorName', 'source', 'quote', 'subKind', 'editedAt', 'updatedAt'])
           && request.resource.data.status == resource.data.status
           && request.resource.data.tzarichIyun == resource.data.tzarichIyun)
         /* בעל הקושיה: סגירת מעגל כשלוחץ "יישבת לי" על תשובה לקושיה שלו ב"צריך עיון" */
@@ -250,9 +250,9 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'html', 'format', 'authorName', 'quote', 'editedAt', 'updatedAt'])
           && request.resource.data.status == resource.data.status
           && request.resource.data.settledQuestion == resource.data.settledQuestion)
-        /* בעל הקושיה יכול לסמן תשובה כמיישבת ("יישבת לי") */
+        /* בעל הקושיה או מחבר החידוש יכול לסמן תשובה כמיישבת ("יישבת לי") או "תודה רבה" */
         || (resource.data.parentAuthorUid == request.auth.uid
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactions', 'reactionUsers', 'settledQuestion']))
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactions', 'reactionUsers', 'settledQuestion', 'authorThanked']))
         /* כל לומד מחובר: סימונים תורניים בלבד */
         || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactions', 'reactionUsers'])
       );
