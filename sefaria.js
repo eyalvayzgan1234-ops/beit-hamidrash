@@ -800,6 +800,78 @@ const SefariaService = (() => {
     return out;
   }
 
+  /* ---------- Whole-Daf Commentaries List & Text (for Tzurat HaDaf Mefarshim Drawer) ---------- */
+  async function fetchBavliDafCommentaries(info) {
+    if (!info?.part || info.part.kind !== "bavli") return [];
+    const chRef = chapterRef(info.part, info.chapter);
+    const cacheKey = "lnk:" + chRef;
+    const cached = cacheGet(cacheKey);
+    let rawLinks;
+    if (cached.hit) {
+      rawLinks = cached.value;
+    } else {
+      const url = API_BASE + "/links/" + encodeURIComponent(chRef) + "?with_text=0";
+      const allLinks = await fetchJson(url, 20000);
+      rawLinks = [];
+      for (const item of (Array.isArray(allLinks) ? allLinks : [])) {
+        const isComm = item.category === "Commentary" || item.type === "commentary";
+        if (!isComm) continue;
+        const heTitle = item.collectiveTitle?.he || item.sourceHeRef || "";
+        const enTitle = item.index_title || item.collectiveTitle?.en || "";
+        if (!heTitle || isExcludedCommentary(heTitle, enTitle)) continue;
+        rawLinks.push({
+          title: heTitle,
+          english: enTitle,
+          ref: item.ref || "",
+          anchorRef: item.anchorRef || ""
+        });
+      }
+      cacheSet(cacheKey, rawLinks);
+    }
+
+    const groups = new Map();
+    for (const item of (rawLinks || [])) {
+      if (isExcludedCommentary(item.title, item.english)) continue;
+      const gKey = item.english || item.title;
+      if (!groups.has(gKey)) {
+        groups.set(gKey, {
+          title: item.title,
+          english: item.english || item.title,
+          refs: [],
+          scope: "page"
+        });
+      }
+      const g = groups.get(gKey);
+      if (item.ref && !g.refs.includes(item.ref)) g.refs.push(item.ref);
+    }
+    return Array.from(groups.values());
+  }
+
+  async function fetchWholeDafCommentaryText(group, info) {
+    if (!group || !info?.part) return { paragraphs: [], meta: null };
+    const dafStr = parseHebrewDaf(info.part.labels?.[info.chapter - 1])
+      || (Math.floor((info.chapter - 1) / 2) + 2 + ((info.chapter - 1) % 2 === 0 ? "a" : "b"));
+
+    // Fast path: 1 single HTTP request for the entire commentary on this daf (e.g. Tosafot_on_Berakhot.2a)
+    if (group.english) {
+      const wholeRef = toSefariaSlug(group.english) + "." + dafStr;
+      const cacheKey = "dafcomm:" + wholeRef;
+      const cached = cacheGet(cacheKey);
+      if (cached.hit && cached.value?.paragraphs?.length) return cached.value;
+      try {
+        const res = await fetchSingleRefParagraphs(wholeRef);
+        if (res?.paragraphs?.length) {
+          cacheSet(cacheKey, res);
+          return res;
+        }
+      } catch {}
+    }
+
+    // Fallback: fetch the specific linked refs (capped safely to 30)
+    const fallbackGroup = { ...group, refs: (group.refs || []).slice(0, 30) };
+    return await fetchGroupParagraphs(fallbackGroup);
+  }
+
   return {
     normHe,
     parseHebrewDaf,
@@ -813,6 +885,8 @@ const SefariaService = (() => {
     fetchChapter,
     fetchCommentaryGroups,
     fetchGroupParagraphs,
+    fetchBavliDafCommentaries,
+    fetchWholeDafCommentaryText,
     prefetchCoreForChapter,
     getPrefetchedCoreForUnit
   };
