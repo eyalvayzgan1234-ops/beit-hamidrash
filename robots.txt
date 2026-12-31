@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://beit-hamidrash-five.vercel.app/sitemap.xml
