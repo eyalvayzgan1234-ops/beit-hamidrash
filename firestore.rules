@@ -86,6 +86,11 @@ service cloud.firestore {
       );
 
       allow delete: if false;
+
+      /* מחברת הערות אישיות פרטיות על פסוקים וקטעים - גישה לבעל החשבון בלבד */
+      match /private_notes/{sourceKey} {
+        allow read, create, update, delete: if isSignedIn() && request.auth.uid == uid;
+      }
     }
 
     /* פרטי אימייל פרטיים - קריאה ללומד עצמו ולמנהל בית המדרש בלבד */
@@ -94,6 +99,11 @@ service cloud.firestore {
       allow create: if isSignedIn() && request.auth.uid == uid;
       allow update: if isSignedIn() && (request.auth.uid == uid || isAdmin());
       allow delete: if false;
+
+      /* מחברת הערות אישיות פרטיות על פסוקים וקטעים - גישה לבעל החשבון בלבד */
+      match /private_notes/{sourceKey} {
+        allow read, create, update, delete: if isSignedIn() && request.auth.uid == uid;
+      }
     }
 
     /* בקשות לשינוי שם תצוגה ו/או כינוי - המשתמש יוצר בקשה משלו, ורק מנהל בית המדרש מאשר או דוחה */

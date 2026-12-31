@@ -16,6 +16,7 @@ const CloudService = (() => {
   let authInitialized = false;
   let profileUnsub = null;
   let progressUnsub = null;
+  let privateNotesUnsub = null;
   let notifUnsub = null;
   let chatsUnsub = null;
   let activeChatMessagesUnsub = null;
@@ -27,6 +28,9 @@ const CloudService = (() => {
 
   let studyProgress = { tanakh: {}, bavli: {}, yerushalmi: {}, mishnah: {} };
   let progressListeners = [];
+
+  let privateNotesMap = new Map();
+  let privateNotesListeners = [];
 
   let notificationsList = [];
   let notifListeners = [];
@@ -274,6 +278,7 @@ const CloudService = (() => {
       authInitialized = true;
       if (profileUnsub) { profileUnsub(); profileUnsub = null; }
       if (progressUnsub) { progressUnsub(); progressUnsub = null; }
+      if (privateNotesUnsub) { privateNotesUnsub(); privateNotesUnsub = null; }
       if (notifUnsub) { notifUnsub(); notifUnsub = null; }
       if (chatsUnsub) { chatsUnsub(); chatsUnsub = null; }
       if (activeChatMessagesUnsub) { activeChatMessagesUnsub(); activeChatMessagesUnsub = null; activeChatId = ""; }
@@ -281,9 +286,11 @@ const CloudService = (() => {
       if (!fbUser) {
         currentProfile = null;
         studyProgress = { tanakh: {}, bavli: {}, yerushalmi: {}, mishnah: {} };
+        privateNotesMap = new Map();
         notificationsList = [];
         chatsList = [];
         notifyProgress();
+        notifyPrivateNotes();
         notifyNotifs();
         notifyChats();
         stopModerationWatchers();
@@ -333,6 +340,20 @@ const CloudService = (() => {
         };
         notifyProgress();
       }, () => {});
+
+      // Listen live to own Personal Notebook (users/{uid}/private_notes)
+      privateNotesUnsub = db.collection("users").doc(fbUser.uid).collection("private_notes")
+        .onSnapshot(snap => {
+          const next = new Map();
+          snap.forEach(doc => {
+            const d = doc.data() || {};
+            if (typeof d.text === "string" && d.text.trim()) {
+              next.set(doc.id, { id: doc.id, ...d });
+            }
+          });
+          privateNotesMap = next;
+          notifyPrivateNotes();
+        }, () => {});
 
       // Listen live to own Notifications (notifications where recipientUid == uid)
       notifUnsub = db.collection("notifications")
@@ -1349,6 +1370,71 @@ const CloudService = (() => {
     await db.collection("reports").doc(reportId).delete();
   }
 
+  /* ---------- Personal Notebook (users/{uid}/private_notes/{sourceKey}) ---------- */
+  function safePrivateNoteDocId(sourceKey) {
+    return String(sourceKey || "").replace(/[\/\\#?]/g, "_").trim();
+  }
+
+  function notifyPrivateNotes() {
+    for (const fn of privateNotesListeners) {
+      try { fn(privateNotesMap); } catch {}
+    }
+  }
+
+  function onPrivateNotesChange(fn) {
+    privateNotesListeners.push(fn);
+    try { fn(privateNotesMap); } catch {}
+    return () => { privateNotesListeners = privateNotesListeners.filter(f => f !== fn); };
+  }
+
+  function getPrivateNote(sourceKey) {
+    const id = safePrivateNoteDocId(sourceKey);
+    return id ? (privateNotesMap.get(id) || null) : null;
+  }
+
+  function hasPrivateNote(sourceKey) {
+    const id = safePrivateNoteDocId(sourceKey);
+    return Boolean(id && privateNotesMap.has(id));
+  }
+
+  async function savePrivateNote(sourceKey, rawText, meta = {}) {
+    const st = getAuthState();
+    if (!isReady() || !st.signedIn) throw new Error("יש להתחבר עם גוגל כדי לשמור הערה אישית.");
+    const docId = safePrivateNoteDocId(sourceKey);
+    if (!docId) throw new Error("מזהה מקור לא תקין.");
+    const cleanText = String(typeof stripEmojis === "function" ? stripEmojis(rawText) : rawText || "").trim().slice(0, 5000);
+    const ref = db.collection("users").doc(st.user.uid).collection("private_notes").doc(docId);
+    if (!cleanText) {
+      await ref.delete().catch(() => {});
+      privateNotesMap.delete(docId);
+      notifyPrivateNotes();
+      return { deleted: true };
+    }
+    const payload = {
+      sourceKey,
+      text: cleanText,
+      refLabel: cleanName(meta.refLabel || "", ""),
+      partId: meta.partId || "",
+      chapter: Number(meta.chapter) || 1,
+      verse: Number(meta.verse) || 1,
+      updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+    };
+    await ref.set(payload, { merge: true });
+    privateNotesMap.set(docId, { id: docId, ...payload });
+    notifyPrivateNotes();
+    return { saved: true };
+  }
+
+  async function deletePrivateNote(sourceKey) {
+    const st = getAuthState();
+    if (!isReady() || !st.signedIn) throw new Error("יש להתחבר עם גוגל.");
+    const docId = safePrivateNoteDocId(sourceKey);
+    if (!docId) return;
+    await db.collection("users").doc(st.user.uid).collection("private_notes").doc(docId).delete();
+    privateNotesMap.delete(docId);
+    notifyPrivateNotes();
+  }
+
   /* ---------- Personal Study Progress Tracker (study_progress/{uid}) ---------- */
   function getStudyProgress() {
     return {
@@ -1553,6 +1639,11 @@ const CloudService = (() => {
     onAuthChange,
     onPendingChange,
     onProgressChange,
+    onPrivateNotesChange,
+    getPrivateNote,
+    hasPrivateNote,
+    savePrivateNote,
+    deletePrivateNote,
     onNotificationsChange,
     getNotifications,
     markNotificationRead,

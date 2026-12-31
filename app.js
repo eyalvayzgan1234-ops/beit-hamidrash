@@ -1213,6 +1213,166 @@ function serializeSafeFragment(frag){
   return {html,text};
 }
 
+/* ---------- Lightweight Display-Time Torah Source Auto-Linker ---------- */
+const HEB_GEM_VAL={א:1,ב:2,ג:3,ד:4,ה:5,ו:6,ז:7,ח:8,ט:9,י:10,כ:20,ך:20,ל:30,מ:40,ם:40,נ:50,ן:50,ס:60,ע:70,פ:80,ף:80,צ:90,ץ:90,ק:100,ר:200,ש:300,ת:400};
+function parseHebNum(str){
+  const clean=String(str||"").replace(/[^א-ת0-9]/g,"");
+  if(!clean)return 0;
+  if(/^\d+$/.test(clean))return Number(clean);
+  let sum=0;
+  for(const ch of clean){
+    if(!HEB_GEM_VAL[ch])return 0;
+    sum+=HEB_GEM_VAL[ch];
+  }
+  return sum;
+}
+
+let refLinkerCache=null;
+function ensureRefLinker(){
+  if(refLinkerCache)return refLinkerCache;
+  const escRe=s=>String(s).replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
+  const tanakhMap=new Map();
+  for(const b of allBooks){
+    for(const p of b.parts){
+      const n=p.name.trim();
+      tanakhMap.set(n,p.id);
+      const plain=n.replace(/[׳״'"]/g,"");
+      tanakhMap.set(plain,p.id);
+    }
+  }
+  if(tanakhMap.has("תהילים"))tanakhMap.set("תהלים",tanakhMap.get("תהילים"));
+  if(tanakhMap.has("תהלים"))tanakhMap.set("תהילים",tanakhMap.get("תהלים"));
+
+  const bavliMap=new Map();
+  const yeruMap=new Map();
+  for(const item of CORPUS_CATALOG.talmud){
+    if(item.kind==="bavli")bavliMap.set(item.name.trim(),item.id);
+    else if(item.kind==="yerushalmi")yeruMap.set(item.name.trim(),item.id);
+  }
+  const mishnahMap=new Map();
+  for(const item of MISHNAH_CATALOG){
+    mishnahMap.set(item.name.trim(),item.id);
+  }
+
+  const sortByLen=arr=>[...arr].filter(Boolean).sort((a,b)=>b.length-a.length).map(escRe).join("|");
+  const hebNumPat="[א-ת]{1,4}(?:[׳״'\"][א-ת]?)?|[0-9]{1,3}";
+  const tanakhNames=sortByLen(tanakhMap.keys());
+  const bavliNames=sortByLen(bavliMap.keys());
+  const mishnahNames=sortByLen(mishnahMap.keys());
+  const yeruNames=sortByLen(yeruMap.keys());
+
+  const parts=[];
+  if(mishnahNames){
+    parts.push(`(?<mish>משנה\\s+(?<mBook>${mishnahNames})\\s+(?:פרק\\s+)?(?<mCh>${hebNumPat})(?:\\s*[,:.]\\s*|\\s+משנה\\s+)(?<mV>${hebNumPat}))`);
+  }
+  if(yeruNames){
+    parts.push(`(?<yeru>ירושלמי\\s+(?<yBook>${yeruNames})\\s+(?:פרק\\s+)?(?<yCh>${hebNumPat})(?:(?:\\s*[,:.]\\s*|\\s+הלכה\\s+)(?<yV>${hebNumPat}))?)`);
+  }
+  if(bavliNames){
+    parts.push(`(?<bavli>(?<bBook>${bavliNames})\\s+(?:(?:דף\\s+)?(?<bDaf1>${hebNumPat})\\s*(?:ע[״"']?(?<bSide1>[אב])|(?<bDot>[.:]))|דף\\s+(?<bDaf2>${hebNumPat})))`);
+  }
+  if(tanakhNames){
+    parts.push(`(?<tanakh>(?<tBook>${tanakhNames})\\s+(?:פרק\\s+)?(?<tCh>${hebNumPat})(?:\\s*[,:]\\s*|\\s+פסוק\\s+)(?<tV>${hebNumPat}))`);
+  }
+
+  const regex=parts.length?new RegExp(`(?<![א-ת])(?:${parts.join("|")})(?![א-ת])`,"g"):null;
+  refLinkerCache={regex,tanakhMap,bavliMap,mishnahMap,yeruMap};
+  return refLinkerCache;
+}
+
+function resolveAutoRefMatch(groups){
+  const cfg=ensureRefLinker();
+  if(!groups)return null;
+
+  if(groups.tanakh){
+    const partId=cfg.tanakhMap.get(groups.tBook)||cfg.tanakhMap.get(groups.tBook?.replace(/[׳״'"]/g,""));
+    const entry=partId?lookup.get(partId):null;
+    if(!entry)return null;
+    const ch=parseHebNum(groups.tCh),v=parseHebNum(groups.tV);
+    const chapters=entry.part.chapters||[];
+    if(ch<1||ch>chapters.length)return null;
+    const verses=chapters[ch-1]||[];
+    if(v<1||v>verses.length)return null;
+    return readUrl(partId,ch,v)+"/commentary";
+  }
+
+  if(groups.bavli){
+    const partId=cfg.bavliMap.get(groups.bBook);
+    const entry=partId?lookup.get(partId):null;
+    if(!entry)return null;
+    const dafNum=parseHebNum(groups.bDaf1||groups.bDaf2);
+    if(dafNum<2||dafNum>200)return null;
+    const isB=(groups.bSide1==="ב"||groups.bDot===":");
+    const dafHeb=heb(dafNum);
+    const labels=entry.part.labels||[];
+    const wantLabel="דף "+dafHeb+(isB?" ע״ב":" ע״א");
+    let chIdx=labels.indexOf(wantLabel);
+    if(chIdx===-1&&!isB)chIdx=labels.indexOf("דף "+dafHeb+" ע״ב");
+    if(chIdx===-1)return null;
+    return readUrl(partId,chIdx+1,1)+"/commentary";
+  }
+
+  if(groups.mish){
+    const partId=cfg.mishnahMap.get(groups.mBook);
+    const entry=partId?lookup.get(partId):null;
+    if(!entry)return null;
+    const ch=parseHebNum(groups.mCh),v=parseHebNum(groups.mV);
+    const maxCh=entry.part.labels?.length||entry.part.chapters?.length||0;
+    if(ch<1||ch>maxCh||v<1||v>50)return null;
+    return readUrl(partId,ch,v)+"/commentary";
+  }
+
+  if(groups.yeru){
+    const partId=cfg.yeruMap.get(groups.yBook);
+    const entry=partId?lookup.get(partId):null;
+    if(!entry)return null;
+    const ch=parseHebNum(groups.yCh);
+    const v=groups.yV?Math.max(1,parseHebNum(groups.yV)):1;
+    const maxCh=entry.part.labels?.length||entry.part.chapters?.length||0;
+    if(ch<1||ch>maxCh)return null;
+    return readUrl(partId,ch,v)+"/commentary";
+  }
+  return null;
+}
+
+function linkifyTorahReferences(container){
+  if(!container)return;
+  const {regex}=ensureRefLinker();
+  if(!regex)return;
+  const walker=document.createTreeWalker(container,NodeFilter.SHOW_TEXT);
+  const textNodes=[];
+  let n;
+  while((n=walker.nextNode())){
+    if(!n.nodeValue||n.nodeValue.length<5)continue;
+    if(n.parentElement?.closest?.("a, button"))continue;
+    textNodes.push(n);
+  }
+  for(const tn of textNodes){
+    const str=tn.nodeValue;
+    regex.lastIndex=0;
+    let m,lastIdx=0,replaced=false;
+    const frag=document.createDocumentFragment();
+    while((m=regex.exec(str))!==null){
+      const href=resolveAutoRefMatch(m.groups);
+      if(!href)continue;
+      if(m.index>lastIdx)frag.append(document.createTextNode(str.slice(lastIdx,m.index)));
+      const a=link(m[0],href,"auto-ref-link");
+      a.title="פתיחת המקור בבית המדרש";
+      a.addEventListener("click",ev=>{
+        ev.preventDefault();
+        navigateToSourceHash(href);
+      });
+      frag.append(a);
+      lastIdx=m.index+m[0].length;
+      replaced=true;
+    }
+    if(replaced){
+      if(lastIdx<str.length)frag.append(document.createTextNode(str.slice(lastIdx)));
+      tn.parentNode.replaceChild(frag,tn);
+    }
+  }
+}
+
 function renderFormattedBody(item){
   const fmt=item?.format||{};
   const font=ALLOWED_FONTS.has(fmt.font)?fmt.font:"normal";
@@ -1229,6 +1389,7 @@ function renderFormattedBody(item){
   }else{
     div.textContent=stripEmojis(item?.text||"");
   }
+  linkifyTorahReferences(div);
   return div;
 }
 
@@ -1718,7 +1879,7 @@ function checkCommentarySelection(){
   pop.hidden=false;
 }
 
-function tabRoute(){return panelTab==="c"?"commentary":panelTab==="h"?"innovations":"discussion";}
+function tabRoute(){return panelTab==="c"?"commentary":panelTab==="h"?"innovations":panelTab==="n"?"notes":"discussion";}
 function displayText(s){
   if(showCantillation)return String(s||"");
   return String(s||"").replace(/[\u0591-\u05AF\u05BD\u05C0]/g,"").replace(/\s{2,}/g," ").trim();
@@ -1755,7 +1916,7 @@ function locationInfo(){
   const hasExplicitVerse=rawVerse!==undefined&&rawVerse!=="";
   const parsedVerse=hasExplicitVerse?Number(rawVerse):(!panelClosed&&verses.length?1:0);
   const verse=Math.max(0,Math.min(verses.length,Number.isFinite(parsedVerse)?parsedVerse:0));
-  return {view:"read",book,part,chapter,verse,verses,hasExplicitVerse,commentary:p[4]==="commentary",innovations:p[4]==="innovations",discussion:p[4]==="discussion",focusId};
+  return {view:"read",book,part,chapter,verse,verses,hasExplicitVerse,commentary:p[4]==="commentary",innovations:p[4]==="innovations",discussion:p[4]==="discussion",privateNotes:p[4]==="notes",focusId};
 }
 function chapterName(info){return info.part.labels?.[info.chapter-1]||(info.book.sample?info.part.section:"פרק "+heb(info.chapter));}
 function unitName(info){
@@ -1793,6 +1954,61 @@ function exitFocusMode(){
 }
 
 const checkMarkSvg='<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.2 8.4 6.6 11.8 13 4.8"/></svg>';
+const notePenSvg='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+const moonIconSvg='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>';
+const sunIconSvg='<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4m11.4-11.4 1.4-1.4"/></svg>';
+
+const THEME_KEY="bm-theme-v1";
+function getCurrentTheme(){
+  return document.documentElement.dataset.theme==="night"?"night":"light";
+}
+function syncThemeButtons(){
+  const isNight=getCurrentTheme()==="night";
+  const label=isNight?"מעבר למצב יום רגיל":"מעבר למצב לילה חמים";
+  document.querySelectorAll("#themeToggleBtn, [data-theme-toggle]").forEach(btn=>{
+    btn.innerHTML=isNight?sunIconSvg:moonIconSvg;
+    btn.setAttribute("aria-label",label);
+    btn.setAttribute("aria-pressed",String(isNight));
+    btn.title=isNight?"מצב יום רגיל":"מצב לילה חמים";
+  });
+}
+function toggleWarmNightTheme(){
+  const next=getCurrentTheme()==="night"?"light":"night";
+  if(next==="night")document.documentElement.dataset.theme="night";
+  else delete document.documentElement.dataset.theme;
+  try{localStorage.setItem(THEME_KEY,next);}catch{}
+  syncThemeButtons();
+}
+
+function refreshVersePrivateNoteMarks(){
+  if(!active||active.view!=="read")return;
+  const st=getAuth();
+  const hasApi=st.signedIn&&typeof CloudService!=="undefined"&&typeof CloudService.hasPrivateNote==="function";
+  document.querySelectorAll(".verse-unit[data-verse]").forEach(unit=>{
+    const vNum=Number(unit.dataset.verse);
+    const key=active.part.id+":"+active.chapter+":"+vNum;
+    const hasNote=hasApi&&CloudService.hasPrivateNote(key);
+    let mark=unit.querySelector(".verse-note-mark");
+    if(hasNote&&!mark){
+      mark=button("","verse-note-mark",ev=>{
+        ev.preventDefault();
+        ev.stopPropagation();
+        if(readingMode)setReadingMode(false);
+        panelClosed=false;
+        panelTab="n";
+        location.hash=readUrl(active.part.id,active.chapter,vNum)+"/notes";
+      });
+      mark.innerHTML=notePenSvg;
+      mark.title="יש לך הערה אישית על קטע זה — לחיצה לפתיחה";
+      mark.setAttribute("aria-label","פתיחת ההערה האישית לקטע זה");
+      const vLink=unit.querySelector(".verse");
+      if(vLink)vLink.prepend(mark);
+    }else if(!hasNote&&mark){
+      mark.remove();
+    }
+    unit.classList.toggle("has-private-note",hasNote);
+  });
+}
 
 function readerProgressMeta(info){
   if(!info?.part||info.book?.sample)return null;
@@ -1943,6 +2159,22 @@ function reader(info){
     const label=coord?"הלכה "+heb(coord[0]+1)+" · קטע "+heb(coord[1]+1):unitName(info)+" "+heb(vNum);
     a.setAttribute("aria-label",label+" "+displayText(v));
     a.title="לחיצה לעיון · לחיצה כפולה למצב מיקוד";
+    const unitKeyForNote=info.part.id+":"+info.chapter+":"+vNum;
+    if(getAuth().signedIn&&typeof CloudService!=="undefined"&&CloudService.hasPrivateNote(unitKeyForNote)){
+      unit.classList.add("has-private-note");
+      const mark=button("","verse-note-mark",ev=>{
+        ev.preventDefault();
+        ev.stopPropagation();
+        if(readingMode)setReadingMode(false);
+        panelClosed=false;
+        panelTab="n";
+        location.hash=readUrl(info.part.id,info.chapter,vNum)+"/notes";
+      });
+      mark.innerHTML=notePenSvg;
+      mark.title="יש לך הערה אישית על קטע זה — לחיצה לפתיחה";
+      mark.setAttribute("aria-label","פתיחת ההערה האישית לקטע זה");
+      a.append(mark);
+    }
     a.append(node("sup","",coord?label:heb(vNum)),document.createTextNode(displayText(v)));
     a.addEventListener("click",ev=>{
       ev.preventDefault();
@@ -3043,7 +3275,7 @@ const REACTION_LABELS={
   maamarYafe:"מאמר יפה"
 };
 
-let personalAreaState={uid:null,tab:"messages",trackerCorpus:"bavli",trackerTanakhView:"books",openTractate:"",activity:null,nameRequests:[]};
+let personalAreaState={uid:null,tab:"messages",msgSubTab:"list",innovFilter:"all",trackerCorpus:"bavli",trackerTanakhView:"books",openTractate:"",activity:null,nameRequests:[]};
 
 function getCorpusCatalogForTracker(corpus){
   if(corpus==="tanakh"){
@@ -3298,11 +3530,9 @@ function renderPersonalTrackerTab(container){
   }
 }
 
-function renderPersonalMessagesTab(container,activity,isPage=false){
-  container.replaceChildren();
-  const items=activity?.items||[];
+function renderPersonalItemsList(container,items,emptyText,isPage=false){
   if(!items.length){
-    container.append(node("p","empty","עדיין לא שלחת שאלות, תשובות, חידושים או מאמרים. פתחו מקור והתחילו להשתתף בבית המדרש."));
+    container.append(node("p","empty",emptyText));
     return;
   }
   const list=node("div","personal-items-list");
@@ -3317,7 +3547,7 @@ function renderPersonalMessagesTab(container,activity,isPage=false){
 
     const tags=node("div","personal-item-tags");
     tags.append(
-      node("span","status-tag kind-chidush",kindLabel),
+      node("span","status-tag "+(item.subKind==="article"?"kind-article":"kind-chidush"),kindLabel),
       node("span","status-tag "+stCls,stLabel)
     );
     if(item.totalReactions>0){
@@ -3342,7 +3572,6 @@ function renderPersonalMessagesTab(container,activity,isPage=false){
     openFoot.append(directBtn);
     card.append(openFoot);
 
-    // אם מישהו ענה להודעה שלי — הצגת שורה קצרה (למשל "שמעון ענה") עם קישור ישיר לתשובה
     const replies=Array.isArray(item.incomingReplies)?item.incomingReplies:[];
     if(replies.length){
       const repWrap=node("div","personal-replies-strip");
@@ -3371,6 +3600,68 @@ function renderPersonalMessagesTab(container,activity,isPage=false){
     list.append(card);
   }
   container.append(list);
+}
+
+function renderPersonalMessagesTab(container,activity,isPage=false){
+  container.replaceChildren();
+  const qaItems=(activity?.items||[]).filter(it=>it.itemType==="reply"||it.kind==="q");
+  const totalReacts=activity?.totalReceived||0;
+  const subBar=node("div","sub-filter-bar personal-sub-pills");
+  const sub=personalAreaState.msgSubTab==="reactions"?"reactions":"list";
+
+  for(const [sid,lbl] of [["list","הודעות ותגובות שלי ("+qaItems.length+")"],["reactions","סימונים שקיבלתי ("+totalReacts+")"]]){
+    const b=button(lbl,"filter-pill"+(sub===sid?" active":""),()=>{
+      personalAreaState.msgSubTab=sid;
+      renderPersonalMessagesTab(container,activity,isPage);
+    });
+    b.setAttribute("aria-pressed",String(sub===sid));
+    subBar.append(b);
+  }
+  container.append(subBar);
+
+  if(sub==="reactions"){
+    const host=node("div");
+    renderPersonalReactionsTab(host,activity,isPage);
+    container.append(host);
+    return;
+  }
+  renderPersonalItemsList(
+    container,
+    qaItems,
+    "עדיין לא שלחת שאלות, תשובות או תגובות. פתחו מקור והתחילו להשתתף בשקלא וטריא.",
+    isPage
+  );
+}
+
+function renderPersonalInnovationsTab(container,activity,isPage=false){
+  container.replaceChildren();
+  const allH=(activity?.items||[]).filter(it=>it.itemType==="entry"&&it.kind==="h");
+  const chidushim=allH.filter(it=>(it.subKind||"chidush")!=="article");
+  const articles=allH.filter(it=>it.subKind==="article");
+  const cur=personalAreaState.innovFilter||"all";
+
+  const subBar=node("div","sub-filter-bar personal-sub-pills");
+  for(const [fid,lbl] of [["all","הכול ("+allH.length+")"],["chidush","חידושים ("+chidushim.length+")"],["article","מאמרים ("+articles.length+")"]]){
+    const b=button(lbl,"filter-pill"+(cur===fid?" active":""),()=>{
+      personalAreaState.innovFilter=fid;
+      renderPersonalInnovationsTab(container,activity,isPage);
+    });
+    b.setAttribute("aria-pressed",String(cur===fid));
+    subBar.append(b);
+  }
+  container.append(subBar);
+
+  const shown=cur==="chidush"?chidushim:cur==="article"?articles:allH;
+  renderPersonalItemsList(
+    container,
+    shown,
+    cur==="article"
+      ? "עדיין לא כתבת מאמרים בבית המדרש."
+      : cur==="chidush"
+        ? "עדיין לא כתבת חידושים בבית המדרש."
+        : "עדיין לא כתבת חידושים או מאמרים. פתחו מקור ושתפו חידוש או מאמר.",
+    isPage
+  );
 }
 
 function renderPersonalReactionsTab(container,activity,isPage=false){
@@ -3600,14 +3891,46 @@ function renderPersonalIdentityTab(container,{name,nickname,myNameReqs,onRefresh
 
 function buildPersonalAreaContent(body,{uid,name,nickname,rankId,stats,activity,myNameReqs,isPage=false,initialTab,onRefresh}){
   personalAreaState.uid=uid;
-  personalAreaState.tab=["messages","reactions","tracker","details"].includes(initialTab)?initialTab:"messages";
+  if(initialTab==="reactions"){
+    personalAreaState.tab="messages";
+    personalAreaState.msgSubTab="reactions";
+  }else{
+    personalAreaState.tab=["messages","innovations","tracker","details"].includes(initialTab)?initialTab:"messages";
+    if(personalAreaState.tab==="messages")personalAreaState.msgSubTab="list";
+  }
   personalAreaState.activity=activity||{items:[],receivedBreakdown:{},receivedEvents:[],totalReceived:0};
   personalAreaState.nameRequests=myNameReqs||[];
 
+  const allItems=personalAreaState.activity.items||[];
+  const qaCount=allItems.filter(it=>it.itemType==="reply"||it.kind==="q").length;
+  const reactCount=personalAreaState.activity.totalReceived||0;
+  const innovCount=allItems.filter(it=>it.itemType==="entry"&&it.kind==="h").length||((stats.chidushim||0)+(stats.articles||0));
   const progTotals=countTrackerTotals(CloudService.getStudyProgress());
-  const tabsEl=node("div","tabs personal-tabs");
+  const pendingReqCount=(personalAreaState.nameRequests||[]).filter(r=>r.status==="pending").length;
+
+  // 4 ריבועי ניווט ראשיים בלבד (ללא שורת לשוניות כפולה מתחתם!)
+  const grid=node("div","learner-stats-grid personal-stats-grid");
   const tabBody=node("div","personal-tab-body"+(isPage?" personal-page-tab-body":""));
   tabBody.id=isPage?"personalPageTabBody":"personalTabBody";
+
+  const navButtons=new Map();
+
+  const renderActiveSection=()=>{
+    for(const [tid,btnEl] of navButtons.entries()){
+      const isAct=personalAreaState.tab===tid;
+      btnEl.classList.toggle("is-active",isAct);
+      btnEl.setAttribute("aria-pressed",String(isAct));
+    }
+    if(personalAreaState.tab==="messages"){
+      renderPersonalMessagesTab(tabBody,personalAreaState.activity,isPage);
+    }else if(personalAreaState.tab==="innovations"){
+      renderPersonalInnovationsTab(tabBody,personalAreaState.activity,isPage);
+    }else if(personalAreaState.tab==="details"){
+      renderPersonalIdentityTab(tabBody,{name,nickname,myNameReqs:personalAreaState.nameRequests,onRefresh});
+    }else{
+      renderPersonalTrackerTab(tabBody);
+    }
+  };
 
   const switchTab=targetTab=>{
     personalAreaState.tab=targetTab;
@@ -3615,53 +3938,56 @@ function buildPersonalAreaContent(body,{uid,name,nickname,rankId,stats,activity,
       const nextHash="#personal/"+targetTab;
       if(location.hash!==nextHash)history.replaceState(null,"",nextHash);
     }
-    renderPersonalTabs();
+    renderActiveSection();
   };
 
-  // כרטיסי מונים לחיצים — לחיצה על כל כרטיס מעבירה ללשונית המתאימה
-  const grid=node("div","learner-stats-grid personal-stats-grid");
-  const statDefs=[
-    [(activity?.items?.length??stats.messages)||0,"ההודעות שלי","","messages"],
-    [activity?.totalReceived||0,"סימונים שקיבלתי","","reactions"],
-    [stats.chidushim||0,"חידושים שכתבתי","","messages"],
-    [stats.articles||0,"מאמרים שכתבתי","","messages"],
-    [progTotals.allDone,"הספק בלוח הסימון",isPage?"personalPageTrackerTotalStat":"personalTrackerTotalStat","tracker"]
+  const tileDefs=[
+    {
+      id:"messages",
+      val:String(qaCount+reactCount),
+      lbl:"הודעות ותגובות",
+      sub:reactCount?(qaCount+" הודעות · "+reactCount+" סימונים"):"הודעות, תגובות וסימונים",
+      numId:""
+    },
+    {
+      id:"innovations",
+      val:String(innovCount),
+      lbl:"חידושים ומאמרים",
+      sub:"החידושים והמאמרים שלי",
+      numId:""
+    },
+    {
+      id:"tracker",
+      val:String(progTotals.allDone),
+      lbl:"הספק בלוח הסימון",
+      sub:"בבלי, תנ״ך, ירושלמי ומשנה",
+      numId:isPage?"personalPageTrackerTotalStat":"personalTrackerTotalStat"
+    },
+    {
+      id:"details",
+      val:pendingReqCount?"ממתין":getPublicLearnerName({displayName:name,nickname}),
+      lbl:"שם וכינוי",
+      sub:pendingReqCount?"יש בקשה ממתינה לאישור":"ניהול שם, כינוי ובקשות",
+      numId:"",
+      isTextVal:true
+    }
   ];
-  for(const [val,lbl,idKey,targetTab] of statDefs){
-    const box=button("","learner-stat-box is-clickable",()=>switchTab(targetTab));
-    box.title="מעבר ללשונית המתאימה";
-    const numEl=node("span","learner-stat-num",String(val));
-    if(idKey)numEl.id=idKey;
-    box.append(numEl,node("span","learner-stat-label",lbl));
+
+  for(const t of tileDefs){
+    const box=button("","learner-stat-box personal-nav-tile is-clickable",()=>switchTab(t.id));
+    const numEl=node("span","learner-stat-num"+(t.isTextVal?" is-text-val":""),t.val);
+    if(t.numId)numEl.id=t.numId;
+    box.append(
+      numEl,
+      node("span","learner-stat-label",t.lbl),
+      node("span","learner-stat-sub",t.sub)
+    );
+    navButtons.set(t.id,box);
     grid.append(box);
   }
-  body.append(grid);
 
-  function renderPersonalTabs(){
-    tabsEl.replaceChildren();
-    const tabDefs=[
-      ["messages","ההודעות שלי ("+(personalAreaState.activity.items?.length||0)+")"],
-      ["reactions","סימונים שקיבלתי ("+(personalAreaState.activity.totalReceived||0)+")"],
-      ["tracker","לוח הסימון שלי"],
-      ["details","שם וכינוי"]
-    ];
-    for(const [tid,label] of tabDefs){
-      const b=button(label,"tab"+(personalAreaState.tab===tid?" active":""),()=>switchTab(tid));
-      tabsEl.append(b);
-    }
-    if(personalAreaState.tab==="messages"){
-      renderPersonalMessagesTab(tabBody,personalAreaState.activity,isPage);
-    }else if(personalAreaState.tab==="reactions"){
-      renderPersonalReactionsTab(tabBody,personalAreaState.activity,isPage);
-    }else if(personalAreaState.tab==="details"){
-      renderPersonalIdentityTab(tabBody,{name,nickname,myNameReqs:personalAreaState.nameRequests,onRefresh});
-    }else{
-      renderPersonalTrackerTab(tabBody);
-    }
-  }
-
-  body.append(tabsEl,tabBody);
-  renderPersonalTabs();
+  body.append(grid,tabBody);
+  renderActiveSection();
 }
 
 function personalAreaPage(initialTab="messages"){
@@ -4595,9 +4921,109 @@ function updatePanel(){
     panel.append(node("div","panel-quote"+(isTanakhActive?" is-tanakh":""),displayText(active.verses[active.verse-1])));
   }
 
+function renderPrivateNotesTab(panel,info){
+  const st=getAuth();
+  if(!st.signedIn){
+    renderGuestLoginBanner(panel);
+    return;
+  }
+  const key=currentKey();
+  const saved=typeof CloudService!=="undefined"?CloudService.getPrivateNote(key):null;
+
+  const box=node("section","private-note-box");
+  const head=node("div","private-note-head");
+  const headTitle=node("div","private-note-title");
+  const iconSpan=node("span","private-note-icon");
+  iconSpan.innerHTML=notePenSvg;
+  headTitle.append(iconSpan,node("strong","","מחברת הערות אישיות"));
+  head.append(headTitle,node("span","private-note-badge","פרטי · גלוי לך בלבד"));
+  box.append(head);
+
+  const renderSavedPreview=()=>{
+    const card=node("div","private-note-saved");
+    const bodyEl=node("div","private-note-body");
+    bodyEl.textContent=stripEmojis(saved.text||"");
+    linkifyTorahReferences(bodyEl);
+    const foot=node("div","private-note-foot");
+    const timeStr=saved.updatedAt?("עודכן "+formatRelativeHebrewTime(saved.updatedAt)):"נשמר בענן";
+    const acts=node("div","private-note-actions");
+    acts.append(
+      button("עריכה","outline",()=>renderEditorView(saved.text||"")),
+      button("מחיקה","mod-reject-btn",async ()=>{
+        try{
+          await CloudService.deletePrivateNote(key);
+          showToast("ההערה האישית נמחקה.");
+          updatePanel();
+        }catch(err){showToast(err?.message||"המחיקה לא הצליחה.");}
+      })
+    );
+    foot.append(node("span","meta",timeStr),acts);
+    card.append(bodyEl,foot);
+    box.replaceChildren(head,card);
+  };
+
+  const renderEditorView=(initialText="")=>{
+    const form=node("form","private-note-form");
+    const ta=document.createElement("textarea");
+    ta.rows=6;
+    ta.maxLength=5000;
+    ta.value=stripEmojis(initialText);
+    ta.placeholder="כתבו כאן הערה אישית על הפסוק או השורה... אפשר לציין מראי מקומות כמו ״בראשית א׳, א׳״ או ״ברכות ב׳ ע״א״ והם יהפכו לקישור אוטומטי.";
+    ta.addEventListener("input",()=>{
+      const clean=stripEmojis(ta.value);
+      if(clean!==ta.value){ta.value=clean;showToast("אימוג׳ים אינם מותרים באתר והוסרו אוטומטית.");}
+    });
+    ta.addEventListener("keydown",ev=>{
+      if((ev.ctrlKey||ev.metaKey)&&ev.key==="Enter"){
+        ev.preventDefault();
+        form.requestSubmit();
+      }
+    });
+    const acts=node("div","private-note-form-actions");
+    const saveBtn=node("button","primary","שמירת הערה");
+    saveBtn.type="submit";
+    acts.append(saveBtn);
+    if(saved?.text){
+      acts.append(button("ביטול","outline",renderSavedPreview));
+    }
+    form.onsubmit=async ev=>{
+      ev.preventDefault();
+      saveBtn.disabled=true;
+      try{
+        const res=await CloudService.savePrivateNote(key,ta.value,{
+          refLabel:refName(info),
+          partId:info.part.id,
+          chapter:info.chapter,
+          verse:info.verse
+        });
+        showToast(res.deleted?"ההערה נמחקה.":"ההערה האישית נשמרה בענן.");
+        updatePanel();
+      }catch(err){
+        showToast(err?.message||"שמירת ההערה לא הצליחה.");
+      }finally{
+        saveBtn.disabled=false;
+      }
+    };
+    form.append(ta,acts);
+    box.replaceChildren(head,form);
+    ta.focus();
+  };
+
+  if(saved?.text)renderSavedPreview();
+  else renderEditorView("");
+  panel.append(box);
+}
+
   const tabs=node("div","tabs");
-  for(const [id,label] of [["c","מפרשים"],["q","שקלא וטריא"],["h","חידושים"]]){
-    const b=button(label,"tab"+(panelTab===id?" active":""),()=>{panelTab=id;updatePanel();});
+  const stAuth=getAuth();
+  if(panelTab==="n"&&!stAuth.signedIn)panelTab="c";
+  const tabDefs=[["c","מפרשים"],["q","שקלא וטריא"],["h","חידושים"]];
+  if(stAuth.signedIn)tabDefs.push(["n","הערות אישיות"]);
+  const hasCurNote=stAuth.signedIn&&typeof CloudService!=="undefined"&&CloudService.hasPrivateNote(currentKey());
+  for(const [id,label] of tabDefs){
+    const b=button("","tab"+(panelTab===id?" active":""),()=>{panelTab=id;updatePanel();});
+    b.append(document.createTextNode(label));
+    if(id==="n"&&hasCurNote)b.append(node("span","tab-note-dot",""));
     b.setAttribute("aria-pressed",String(panelTab===id));tabs.append(b);
   }
   panel.append(tabs);
@@ -4606,6 +5032,7 @@ function updatePanel(){
   ensureUnitCloudSubscription();
   if(panelTab==="c"){renderCommentaries(panel,active);return;}
   if(panelTab==="q"){renderDiscussionsTab(panel);return;}
+  if(panelTab==="n"){renderPrivateNotesTab(panel,active);return;}
   renderChidushimTab(panel);
 }
 
@@ -4762,7 +5189,7 @@ function render(keepScroll=false){
   if(info.view==="read"){
     if(!same){focusMode=false;readingOpenVerse=0;}
     if(info.hasExplicitVerse&&info.verse>0)panelClosed=false;
-    if(info.focusId||info.discussion||info.innovations||info.isDafYomiRoute){
+    if(info.focusId||info.discussion||info.innovations||info.privateNotes||info.isDafYomiRoute){
       if(readingMode)setReadingMode(false);
     }
     if(info.focusId)pendingFocusItemId=info.focusId;
@@ -4770,6 +5197,7 @@ function render(keepScroll=false){
     if(info.commentary)panelTab="c";
     else if(info.innovations)panelTab="h";
     else if(info.discussion)panelTab="q";
+    else if(info.privateNotes)panelTab="n";
     else if(!same&&!panelTab)panelTab="c";
     active=info;updatePanel();
     if(info.hasExplicitVerse&&info.verse>1&&!focusMode){
@@ -4797,6 +5225,8 @@ function render(keepScroll=false){
 /* ===================================================
    EVENT WIRING
    =================================================== */
+$("themeToggleBtn")?.addEventListener("click",toggleWarmNightTheme);
+syncThemeButtons();
 $("libraryMenu").onclick=libraryPicker;
 document.querySelectorAll("[data-close]").forEach(b=>b.onclick=()=>$(b.dataset.close).close());
 $("pickerBody").addEventListener("click",ev=>{if(ev.target.closest("a")){panelClosed=false;$("picker").close();}});
@@ -5021,10 +5451,14 @@ if(typeof CloudService!=="undefined"){
     checkAndOpenOnboarding();
     if(active?.view==="read"){
       updateReaderProgressButtons();
-      if(panelTab==="q"||panelTab==="h")updatePanel();
+      refreshVersePrivateNoteMarks();
+      updatePanel();
     }else if(lastView==="welcome"||lastView==="home"||lastView==="personal"){
       render(true);
     }
+  });
+  CloudService.onPrivateNotesChange(()=>{
+    refreshVersePrivateNoteMarks();
   });
   CloudService.onProgressChange(prog=>{
     if(lastView==="home")refreshHomeAnchors();

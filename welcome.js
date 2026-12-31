@@ -93,6 +93,7 @@ function welcomePage() {
           <a href="#welcome" data-scroll="welcome-library">הספרייה</a>
         </nav>
         <div class="welcome-nav-actions">
+          <button type="button" class="theme-toggle-btn welcome-theme-toggle" data-theme-toggle aria-label="מעבר למצב לילה חמים" title="מצב לילה חמים"></button>
           ${navAuthHtml}
         </div>
       </div>
@@ -261,9 +262,14 @@ function welcomePage() {
   }
 
   page.addEventListener("click", event => {
-    const target = event.target.closest("[data-scroll],[data-google-login],[data-open-card],[data-preview],[data-sample-verse]");
+    const target = event.target.closest("[data-scroll],[data-google-login],[data-open-card],[data-preview],[data-sample-verse],[data-theme-toggle]");
     if (!target) return;
     event.preventDefault();
+
+    if (target.hasAttribute("data-theme-toggle")) {
+      if (typeof toggleWarmNightTheme === "function") toggleWarmNightTheme();
+      return;
+    }
 
     if (target.hasAttribute("data-scroll")) {
       page.querySelector("#" + target.dataset.scroll)?.scrollIntoView({ behavior: "smooth" });
@@ -303,6 +309,7 @@ function welcomePage() {
     }
   });
 
+  if (typeof syncThemeButtons === "function") setTimeout(syncThemeButtons, 0);
   return page;
 }
 
