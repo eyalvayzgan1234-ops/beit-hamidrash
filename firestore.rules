@@ -57,13 +57,14 @@ service cloud.firestore {
         (isAdmin()
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['rank', 'updatedAt'])
           && isValidAssignableRank(request.resource.data.rank))
-        /* מנהל בית המדרש יכול לאשר ולעדכן שם תצוגה של לומד או של עצמו */
+        /* מנהל בית המדרש יכול לאשר ולעדכן שם תצוגה ו/או כינוי של לומד או של עצמו */
         || (isAdmin()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'nickname', 'updatedAt'])
           && request.resource.data.displayName is string
           && request.resource.data.displayName.size() > 0
-          && request.resource.data.displayName.size() <= 60)
-        /* בחירת שם תצוגה ראשוני (חד-פעמית בהרשמה בלבד) */
+          && request.resource.data.displayName.size() <= 60
+          && (!('nickname' in request.resource.data) || (request.resource.data.nickname is string && request.resource.data.nickname.size() <= 40)))
+        /* בחירת שם תצוגה וכינוי ראשוני (חד-פעמית בהרשמה בלבד; לאחר מכן ננעל לאישור מנהל) */
         || (request.auth.uid == uid
           && resource.data.needsNameSetup == true
           && request.resource.data.needsNameSetup == false
@@ -73,12 +74,7 @@ service cloud.firestore {
           && request.resource.data.displayName.size() <= 60
           && request.resource.data.nickname is string
           && request.resource.data.nickname.size() <= 40)
-        /* המשתמש עצמו יכול להוסיף או לערוך כינוי אישי (nickname) בלבד */
-        || (request.auth.uid == uid
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nickname', 'updatedAt'])
-          && request.resource.data.nickname is string
-          && request.resource.data.nickname.size() <= 40)
-        /* המשתמש עצמו יכול לעדכן סטטיסטיקות בלבד (לעולם לא לשנות לעצמו דרגה או שם תצוגה ישירות) */
+        /* המשתמש עצמו יכול לעדכן סטטיסטיקות בלבד (לעולם לא לשנות לעצמו דרגה, שם או כינוי ישירות לאחר ההרשמה) */
         || (request.auth.uid == uid
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stats', 'updatedAt'])
           && request.resource.data.rank == resource.data.rank
@@ -100,16 +96,23 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    /* בקשות לשינוי שם תצוגה - המשתמש יוצר בקשה משלו, ורק מנהל בית המדרש מאשר או דוחה */
+    /* בקשות לשינוי שם תצוגה ו/או כינוי - המשתמש יוצר בקשה משלו, ורק מנהל בית המדרש מאשר או דוחה */
     match /name_requests/{requestId} {
       allow read: if isSignedIn() && (resource.data.uid == request.auth.uid || isAdmin());
 
       allow create: if isSignedIn()
         && request.resource.data.uid == request.auth.uid
         && request.resource.data.status == 'pending'
+        && request.resource.data.requestType in ['displayName', 'nickname', 'both']
         && request.resource.data.requestedName is string
-        && request.resource.data.requestedName.size() >= 2
-        && request.resource.data.requestedName.size() <= 60;
+        && request.resource.data.requestedName.size() <= 60
+        && request.resource.data.requestedNickname is string
+        && request.resource.data.requestedNickname.size() <= 40
+        && (
+          (request.resource.data.requestType == 'displayName' && request.resource.data.requestedName.size() >= 2)
+          || (request.resource.data.requestType == 'nickname' && request.resource.data.requestedNickname.size() >= 2)
+          || (request.resource.data.requestType == 'both' && request.resource.data.requestedName.size() >= 2 && request.resource.data.requestedNickname.size() >= 2)
+        );
 
       allow update: if isAdmin()
         && request.resource.data.status in ['approved', 'rejected'];

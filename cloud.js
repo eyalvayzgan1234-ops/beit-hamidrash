@@ -111,6 +111,12 @@ const CloudService = (() => {
     return s.trim().slice(0, 60) || fallback;
   }
 
+  function getPublicName(profile, fallback = "לומד") {
+    const nick = cleanName(profile?.nickname || "", "");
+    if (nick) return nick;
+    return cleanName(profile?.displayName || "", fallback);
+  }
+
   function defaultStats() {
     return { messages: 0, reactions: 0, chidushim: 0, articles: 0 };
   }
@@ -578,7 +584,7 @@ const CloudService = (() => {
         targetHash: targetHash || "#home",
         targetId: targetId || "",
         actorUid: st.user.uid,
-        actorName: cleanName(st.profile?.displayName || "לומד"),
+        actorName: getPublicName(st.profile),
         isRead: false,
         createdAt: firebase.firestore.FieldValue.serverTimestamp()
       });
@@ -727,7 +733,7 @@ const CloudService = (() => {
     if (!text) throw new Error("נא לכתוב הודעה לפני השליחה.");
 
     const myUid = st.user.uid;
-    const myName = cleanName(st.profile?.displayName || "לומד");
+    const myName = getPublicName(st.profile);
     const myRank = st.rankId || "mevakesh";
     const peerName = cleanName(targetName || "לומד");
     const peerRank = targetRank || "mevakesh";
@@ -829,7 +835,7 @@ const CloudService = (() => {
       format: payload.format || { font: "normal", size: 2 },
       quote: payload.quote || null,
       authorUid: st.user.uid,
-      authorName: cleanName(payload.author || st.profile?.displayName || "לומד"),
+      authorName: cleanName(payload.author || getPublicName(st.profile)),
       authorRank: st.rankId || "mevakesh",
       source: payload.source || "",
       reactions: {},
@@ -867,7 +873,7 @@ const CloudService = (() => {
       text: payload.text,
       html: payload.html || "",
       format: payload.format || { font: "normal", size: 2 },
-      authorName: cleanName(payload.author || st.profile?.displayName || "לומד"),
+      authorName: cleanName(payload.author || getPublicName(st.profile)),
       source: payload.source || "",
       quote: payload.quote || null,
       updatedAt: firebase.firestore.FieldValue.serverTimestamp()
@@ -896,7 +902,7 @@ const CloudService = (() => {
       format: payload.format || { font: "normal", size: 2 },
       quote: payload.quote || null,
       authorUid: st.user.uid,
-      authorName: cleanName(payload.author || st.profile?.displayName || "לומד"),
+      authorName: cleanName(payload.author || getPublicName(st.profile)),
       authorRank: st.rankId || "mevakesh",
       source: payload.source || "",
       reactions: {},
@@ -1005,7 +1011,7 @@ const CloudService = (() => {
     }
 
     if (turnedOn && targetDocSnapshot?.authorUid && targetDocSnapshot.authorUid !== uid) {
-      const actorName = cleanName(st.profile?.displayName || "לומד");
+      const actorName = getPublicName(st.profile);
       const rLabel = REACTION_DISPLAY_NAMES[reactionKey] || "סימון תורני";
       sendNotification(targetDocSnapshot.authorUid, {
         type: "reaction",
@@ -1107,40 +1113,55 @@ const CloudService = (() => {
     } catch {}
   }
 
-  async function updateOwnNickname(newNickname) {
+  async function updateOwnIdentity({ displayName, nickname }) {
     const st = getAuthState();
     if (!isReady() || !st.signedIn) throw new Error("יש להתחבר עם גוגל.");
-    const cleaned = cleanName(newNickname, "").slice(0, 40);
+    if (!st.isAdmin) throw new Error("לאחר ההרשמה, שינוי שם או כינוי מתבצע רק דרך בקשה לאישור מנהל בית המדרש.");
+    const cleanedName = cleanName(displayName, "");
+    if (!cleanedName || cleanedName.length < 2) throw new Error("נא להזין שם תצוגה תקין (לפחות שתי אותיות).");
+    const cleanedNick = cleanName(nickname || "", "").slice(0, 40);
     await db.collection("users").doc(st.user.uid).update({
-      nickname: cleaned,
-      updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-    });
-    return cleaned;
-  }
-
-  async function updateOwnDisplayName(newName) {
-    const st = getAuthState();
-    if (!isReady() || !st.signedIn) throw new Error("יש להתחבר עם גוגל.");
-    if (!st.isAdmin) throw new Error("שינוי שם מתבצע באמצעות בקשה המאושרת על ידי מנהל בית המדרש.");
-    const cleaned = cleanName(newName, "");
-    if (!cleaned) throw new Error("נא להזין שם לתצוגה.");
-    await db.collection("users").doc(st.user.uid).update({
-      displayName: cleaned,
+      displayName: cleanedName,
+      nickname: cleanedNick,
       updatedAt: firebase.firestore.FieldValue.serverTimestamp()
     });
     try {
-      await db.collection("users_private").doc(st.user.uid).set({ displayName: cleaned }, { merge: true });
+      await db.collection("users_private").doc(st.user.uid).set({ displayName: cleanedName }, { merge: true });
     } catch {}
   }
 
-  /* ---------- Name Change Requests (Admin Approval Required) ---------- */
-  async function requestDisplayNameChange(requestedName) {
+  /* ---------- Identity Change Requests (Name / Nickname / Both — Admin Approval Required) ---------- */
+  const IDENTITY_TYPE_LABELS = {
+    displayName: "שינוי שם תצוגה רשמי",
+    nickname: "שינוי כינוי",
+    both: "שינוי שם וכינוי"
+  };
+
+  async function requestIdentityChange({ requestType = "displayName", requestedName = "", requestedNickname = "" }) {
     const st = getAuthState();
-    if (!isReady() || !st.signedIn) throw new Error("יש להתחבר עם גוגל כדי לשלוח בקשה לשינוי שם.");
-    const cleaned = cleanName(requestedName, "");
-    if (!cleaned || cleaned.length < 2) throw new Error("נא להזין שם מבוקש תקין (לפחות שתי אותיות).");
+    if (!isReady() || !st.signedIn) throw new Error("יש להתחבר עם גוגל כדי לשלוח בקשה לשינוי פרטים.");
+    const type = ["displayName", "nickname", "both"].includes(requestType) ? requestType : "displayName";
+    const cleanedName = (type === "displayName" || type === "both") ? cleanName(requestedName, "") : "";
+    const cleanedNick = (type === "nickname" || type === "both") ? cleanName(requestedNickname, "").slice(0, 40) : "";
+
+    if ((type === "displayName" || type === "both") && cleanedName.length < 2) {
+      throw new Error("נא להזין שם תצוגה רשמי מבוקש (לפחות שתי אותיות).");
+    }
+    if ((type === "nickname" || type === "both") && cleanedNick.length < 2) {
+      throw new Error("נא להזין כינוי מבוקש (לפחות שתי אותיות).");
+    }
+
     const currentName = cleanName(st.profile?.displayName || "לומד");
-    if (cleaned === currentName) throw new Error("השם המבוקש זהה לשם התצוגה הנוכחי שלך.");
+    const currentNickname = cleanName(st.profile?.nickname || "", "");
+    if (type === "displayName" && cleanedName === currentName) {
+      throw new Error("השם המבוקש זהה לשם התצוגה הרשמי הנוכחי שלך.");
+    }
+    if (type === "nickname" && cleanedNick === currentNickname) {
+      throw new Error("הכינוי המבוקש זהה לכינוי הנוכחי שלך.");
+    }
+    if (type === "both" && cleanedName === currentName && cleanedNick === currentNickname) {
+      throw new Error("הפרטים שהוזנו זהים לפרטים הנוכחיים שלך.");
+    }
 
     const existingSnap = await db.collection("name_requests").where("uid", "==", st.user.uid).get();
     let hasPending = false;
@@ -1148,26 +1169,39 @@ const CloudService = (() => {
       if (doc.data()?.status === "pending") hasPending = true;
     });
     if (hasPending) {
-      throw new Error("כבר קיימת אצלך בקשה לשינוי שם הממתינה לאישור מנהל בית המדרש.");
+      throw new Error("כבר קיימת אצלך בקשה לשינוי שם או כינוי הממתינה לאישור מנהל בית המדרש.");
     }
 
     const ref = await db.collection("name_requests").add({
       uid: st.user.uid,
+      requestType: type,
       currentName,
-      requestedName: cleaned,
+      currentNickname,
+      requestedName: cleanedName,
+      requestedNickname: cleanedNick,
       userRank: st.rankId || "mevakesh",
       status: "pending",
       createdAt: firebase.firestore.FieldValue.serverTimestamp(),
       updatedAt: firebase.firestore.FieldValue.serverTimestamp()
     });
+
+    const typeLbl = IDENTITY_TYPE_LABELS[type] || "שינוי שם";
+    const summaryParts = [];
+    if (cleanedName) summaryParts.push("שם רשמי: ״" + cleanedName + "״");
+    if (cleanedNick) summaryParts.push("כינוי: ״" + cleanedNick + "״");
+
     notifyAdmins({
       type: "name_request",
-      title: "בקשת שינוי שם חדשה מ" + currentName,
-      body: "מבקש לשנות שם ל־״" + cleaned + "״",
+      title: typeLbl + " — בקשה חדשה מ" + getPublicName(st.profile),
+      body: summaryParts.join(" · "),
       targetHash: "#admin/names",
       targetId: ref.id
     });
-    return { id: ref.id, requestedName: cleaned, status: "pending" };
+    return { id: ref.id, requestType: type, requestedName: cleanedName, requestedNickname: cleanedNick, status: "pending" };
+  }
+
+  async function requestDisplayNameChange(requestedName) {
+    return requestIdentityChange({ requestType: "displayName", requestedName });
   }
 
   async function fetchMyNameRequests() {
@@ -1186,25 +1220,35 @@ const CloudService = (() => {
 
   async function resolveNameRequest(requestId, approve) {
     const st = getAuthState();
-    if (!isReady() || !st.isAdmin) throw new Error("רק מנהל בית המדרש רשאי לאשר או לדחות בקשות שינוי שם.");
+    if (!isReady() || !st.isAdmin) throw new Error("רק מנהל בית המדרש רשאי לאשר או לדחות בקשות שינוי שם או כינוי.");
     const reqRef = db.collection("name_requests").doc(requestId);
     const snap = await reqRef.get();
     if (!snap.exists) throw new Error("הבקשה לא נמצאה.");
     const reqData = snap.data() || {};
+    const type = ["displayName", "nickname", "both"].includes(reqData.requestType) ? reqData.requestType : "displayName";
     const newName = cleanName(reqData.requestedName || "", "");
+    const newNick = cleanName(reqData.requestedNickname || "", "").slice(0, 40);
 
     if (approve) {
-      if (!reqData.uid || !newName) throw new Error("פרטי הבקשה אינם תקינים.");
+      if (!reqData.uid) throw new Error("פרטי הבקשה אינם תקינים.");
+      const userSnap = await db.collection("users").doc(reqData.uid).get();
+      const curData = userSnap.exists ? (userSnap.data() || {}) : {};
+      const finalName = (type === "displayName" || type === "both") ? newName : cleanName(curData.displayName || "לומד");
+      const finalNick = (type === "nickname" || type === "both") ? newNick : cleanName(curData.nickname || "", "").slice(0, 40);
+      if (!finalName) throw new Error("שם התצוגה אינו תקין.");
       await db.collection("users").doc(reqData.uid).update({
-        displayName: newName,
+        displayName: finalName,
+        nickname: finalNick,
         updatedAt: firebase.firestore.FieldValue.serverTimestamp()
       });
-      try {
-        await db.collection("users_private").doc(reqData.uid).set({
-          displayName: newName,
-          updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-        }, { merge: true });
-      } catch {}
+      if (type === "displayName" || type === "both") {
+        try {
+          await db.collection("users_private").doc(reqData.uid).set({
+            displayName: finalName,
+            updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+          }, { merge: true });
+        } catch {}
+      }
     }
 
     await reqRef.update({
@@ -1214,13 +1258,17 @@ const CloudService = (() => {
     });
 
     if (reqData.uid && reqData.uid !== st.user.uid) {
+      const typeLbl = IDENTITY_TYPE_LABELS[type] || "שינוי שם";
+      const parts = [];
+      if (newName) parts.push("שם רשמי: ״" + newName + "״");
+      if (newNick) parts.push("כינוי: ״" + newNick + "״");
       sendNotification(reqData.uid, {
         type: "name_request",
-        title: approve ? "בקשת שינוי השם שלך אושרה" : "בקשת שינוי השם שלך לא אושרה",
+        title: approve ? ("בקשתך ל" + typeLbl + " אושרה") : ("בקשתך ל" + typeLbl + " לא אושרה"),
         body: approve
-          ? ("שם התצוגה שלך עודכן ל־״" + newName + "״.")
-          : ("הבקשה לשינוי השם ל־״" + newName + "״ נדחתה. ניתן לשלוח בקשה חדשה."),
-        targetHash: "#personal/messages",
+          ? ("הפרופיל שלך עודכן (" + parts.join(" · ") + ").")
+          : ("הבקשה (" + parts.join(" · ") + ") נדחתה. ניתן לשלוח בקשה חדשה."),
+        targetHash: "#personal/details",
         targetId: requestId
       });
     }
@@ -1241,6 +1289,7 @@ const CloudService = (() => {
       list.push({
         uid: doc.id,
         displayName: d.displayName || "לומד",
+        nickname: d.nickname || "",
         email: emails.get(doc.id) || "",
         rank: d.rank || "mevakesh",
         stats: { ...defaultStats(), ...(d.stats || {}) }
@@ -1270,13 +1319,13 @@ const CloudService = (() => {
       ref: payload.ref || "",
       meta: payload.meta || {},
       reporterUid: st.signedIn ? st.user.uid : null,
-      reporterName: st.signedIn ? (st.profile?.displayName || "לומד") : "קורא",
+      reporterName: st.signedIn ? getPublicName(st.profile) : "קורא",
       createdAt: firebase.firestore.FieldValue.serverTimestamp()
     });
     if (st.signedIn) {
       notifyAdmins({
         type: "report",
-        title: "דיווח חדש התקבל מ" + cleanName(st.profile?.displayName || "לומד"),
+        title: "דיווח חדש התקבל מ" + getPublicName(st.profile),
         body: (payload.context ? payload.context + " · " : "") + shortNotifText(payload.text),
         targetHash: "#admin/reports",
         targetId: ref.id
@@ -1471,7 +1520,7 @@ const CloudService = (() => {
       const p = resolvedProfiles.get(ev.reactorUid);
       return {
         reactorUid: ev.reactorUid,
-        reactorName: cleanName(p?.displayName || "לומד"),
+        reactorName: getPublicName(p),
         reactorRank: p?.rank || "mevakesh",
         reactionKey: ev.reactionKey,
         reactionLabel: REACTION_DISPLAY_NAMES[ev.reactionKey] || "סימון תורני",
@@ -1530,9 +1579,10 @@ const CloudService = (() => {
     toggleReaction,
     setItemStatus,
     fetchUserProfile,
+    getPublicName,
     completeInitialNameSetup,
-    updateOwnNickname,
-    updateOwnDisplayName,
+    updateOwnIdentity,
+    requestIdentityChange,
     requestDisplayNameChange,
     fetchMyNameRequests,
     resolveNameRequest,

@@ -850,19 +850,56 @@ function openPicker(title,content){
   $("pickerTitle").textContent=title;$("pickerBody").replaceChildren(content);if(!$("picker").open)$("picker").showModal();
 }
 function libraryPicker(){
-  const body=node("div");
-  const topics=node("div","menu-grid");
-  for(const [n,h] of [["דף הבית","#home"],["תנ״ך","#tanakh"],["תלמוד בבלי","#gemara"],["תלמוד ירושלמי","#yerushalmi"],["משנה","#mishnah"]])topics.append(link(n,h));
-  body.append(topics);
+  const body=node("div","library-picker-body");
+
+  // 1) תנ״ך — סגור כברירת מחדל ונפתח בלחיצה (ללא שורת קיצורים כפולה מעל)
+  const tanakhSec=node("details","menu-section library-accordion");
+  tanakhSec.append(node("summary","","תנ״ך"));
+  const tanakhWrap=node("div","library-tanakh-groups");
   for(const g of TANAKH){
-    const sec=node("section","menu-section");sec.append(node("h3","",g.group));const list=node("div","menu-grid");
-    for(const b of g.books)list.append(link(b.name,readUrl(b.parts[0].id,1,1)));sec.append(list);body.append(sec);
+    const sub=node("div","library-sub-group");
+    sub.append(node("h3","",g.group));
+    const list=node("div","menu-grid");
+    for(const b of g.books)list.append(link(b.name,readUrl(b.parts[0].id,1,1)));
+    sub.append(list);
+    tanakhWrap.append(sub);
   }
-  for(const [kind,title] of [["bavli","תלמוד בבלי"],["yerushalmi","תלמוד ירושלמי"],["mishnah","משנה"]]){
-    const sec=node("details","menu-section");sec.append(node("summary","",title));const list=node("div","menu-grid");
-    for(const b of CORPUS_CATALOG.talmud.filter(x=>x.kind===kind))list.append(link(b.name,readUrl(b.id,1,1)));
-    sec.append(list);body.append(sec);
-  }
+  tanakhSec.append(tanakhWrap);
+  body.append(tanakhSec);
+
+  // 2) משנה — סדר קיים לפי שישה סדרים
+  const mishSec=node("details","menu-section library-accordion");
+  mishSec.append(node("summary","","משנה"));
+  const mishList=node("div","menu-grid");
+  for(const b of MISHNAH_CATALOG)mishList.append(link(b.name,readUrl(b.id,1,1)));
+  mishSec.append(mishList);
+  body.append(mishSec);
+
+  // 3) תלמוד בבלי — בסדר הש״ס הקלאסי (מתחיל בברכות)
+  const bavliSec=node("details","menu-section library-accordion");
+  bavliSec.append(node("summary","","תלמוד בבלי"));
+  const bavliItems=CORPUS_CATALOG.talmud.filter(x=>x.kind==="bavli").sort((a,b)=>{
+    const ia=BAVLI_SHAS_ORDER.indexOf(a.id),ib=BAVLI_SHAS_ORDER.indexOf(b.id);
+    return (ia<0?999:ia)-(ib<0?999:ib);
+  });
+  const bavliList=node("div","menu-grid");
+  for(const b of bavliItems)bavliList.append(link(b.name,readUrl(b.id,1,1)));
+  bavliSec.append(bavliList);
+  body.append(bavliSec);
+
+  // 4) תלמוד ירושלמי — בסדר הקלאסי (מתחיל בברכות)
+  const yeruSec=node("details","menu-section library-accordion");
+  yeruSec.append(node("summary","","תלמוד ירושלמי"));
+  const yeruItems=CORPUS_CATALOG.talmud.filter(x=>x.kind==="yerushalmi").sort((a,b)=>{
+    const ia=YERU_SHAS_ORDER.indexOf(a.id.replace(/^Jerusalem Talmud /,""));
+    const ib=YERU_SHAS_ORDER.indexOf(b.id.replace(/^Jerusalem Talmud /,""));
+    return (ia<0?999:ia)-(ib<0?999:ib);
+  });
+  const yeruList=node("div","menu-grid");
+  for(const b of yeruItems)yeruList.append(link(b.name,readUrl(b.id,1,1)));
+  yeruSec.append(yeruList);
+  body.append(yeruSec);
+
   openPicker("בחירת מקור",body);
 }
 
@@ -2745,10 +2782,11 @@ function renderChatListPane(){
         return;
       }
       for(const u of matched){
-        const row=button("","chat-conv-item",()=>selectActiveChat(u.uid,u.displayName,u.rank));
+        const publicName=getPublicLearnerName(u);
+        const row=button("","chat-conv-item",()=>selectActiveChat(u.uid,publicName,u.rank));
         const top=node("div","chat-conv-top");
         top.append(
-          node("strong","",u.displayName+(u.nickname?" ("+u.nickname+")":"")),
+          node("strong","",publicName),
           node("span","rank-badge rank-"+u.rank,getRankLabel(u.rank))
         );
         row.append(top);
@@ -2904,6 +2942,13 @@ function checkAndOpenOnboarding(){
   }
 }
 
+function getPublicLearnerName(profile,fallback="לומד"){
+  const nick=stripEmojis(profile?.nickname||"").trim();
+  if(nick)return nick;
+  const name=stripEmojis(profile?.displayName||"").trim();
+  return name||fallback;
+}
+
 function getAuth(){
   return typeof CloudService!=="undefined"
     ? CloudService.getAuthState()
@@ -2918,7 +2963,7 @@ async function handleGoogleLogin(){
       if(res.needsNameSetup){
         checkAndOpenOnboarding();
       }else{
-        showToast("התחברת בהצלחה כ"+(res.profile?.displayName||"לומד")+" ("+getRankLabel(res.rankId)+").");
+        showToast("התחברת בהצלחה כ"+getPublicLearnerName(res.profile)+" ("+getRankLabel(res.rankId)+").");
       }
     }
   }catch(err){
@@ -2939,12 +2984,11 @@ function renderAuthBar(){
   // אייקון הודעות פרטיות (SVG) + פעמון התראות (SVG) ליד שם המשתמש
   box.append(buildChatInboxButton(),buildNotifBellWidget());
 
-  // תגית שם המשתמש (פותחת את חלונית האזור האישי וכרטיס הלומד)
-  const chip=button("","auth-user-chip",()=>openLearnerCard(st.user.uid,st.profile?.displayName,st.rankId));
-  const displayLbl=stripEmojis(st.profile?.displayName||"לומד");
-  const nickLbl=stripEmojis(st.profile?.nickname||"");
+  // השם שמוצג באתר הוא הכינוי (ואם אין כינוי — השם שנבחר), ללא הדבקת "שם · כינוי"
+  const shownName=getPublicLearnerName(st.profile);
+  const chip=button("","auth-user-chip",()=>openLearnerCard(st.user.uid,shownName,st.rankId));
   chip.append(
-    node("span","",nickLbl?(displayLbl+" · "+nickLbl):displayLbl),
+    node("span","",shownName),
     node("span","rank-badge rank-"+(st.rankId||"mevakesh"),getRankLabel(st.rankId))
   );
   chip.title="פתיחת כרטיס הלומד והאזור האישי";
@@ -3103,7 +3147,7 @@ function renderPersonalTrackerTab(container){
       renderPersonalTrackerTab(container);
     });
     card.setAttribute("aria-pressed",String(isActive));
-    card.title="לחיצה להצגת פירוט וסימון ב"+label;
+    card.setAttribute("aria-label","לחיצה להצגת פירוט וסימון ב"+label);
     const cHead=node("div","tracker-overview-head");
     cHead.append(node("strong","",label),node("span","tracker-pct",pct+"%"));
     const cSub=node("div","tracker-overview-sub",done+" / "+total+" "+unitPlural);
@@ -3390,10 +3434,173 @@ function renderPersonalReactionsTab(container,activity,isPage=false){
   }
 }
 
-function buildPersonalAreaContent(body,{uid,name,nickname,rankId,stats,activity,myNameReqs,isPage=false,initialTab,onRefresh}){
+const IDENTITY_REQ_LABELS={
+  displayName:"שינוי שם רשמי",
+  nickname:"שינוי כינוי",
+  both:"שינוי שם וכינוי"
+};
+
+function renderPersonalIdentityTab(container,{name,nickname,myNameReqs,onRefresh}){
+  container.replaceChildren();
   const st=getAuth();
+
+  const summaryBox=node("div","identity-summary-box");
+  summaryBox.append(
+    (() => {
+      const r=node("div","identity-summary-row");
+      r.append(node("span","identity-label","השם המוצג באתר:"),node("strong","",getPublicLearnerName({displayName:name,nickname})));
+      return r;
+    })(),
+    (() => {
+      const r=node("div","identity-summary-row");
+      r.append(node("span","identity-label","שם תצוגה רשמי:"),node("strong","",stripEmojis(name||"לומד")));
+      return r;
+    })(),
+    (() => {
+      const r=node("div","identity-summary-row");
+      r.append(node("span","identity-label","כינוי אישי:"),node("strong","",stripEmojis(nickname||"")||"לא הוגדר"));
+      return r;
+    })()
+  );
+  container.append(summaryBox);
+
+  const reqBox=node("div","name-request-box");
+  if(st.isAdmin){
+    const titleRow=node("div","name-request-head");
+    titleRow.append(
+      node("strong","","עדכון שם וכינוי (מנהל בית המדרש)"),
+      node("span","","אם מוגדר כינוי — הוא מוצג באתר במקום השם הרשמי")
+    );
+    reqBox.append(titleRow);
+    const form=node("form","identity-request-form");
+    const nameLbl=node("label","identity-field-label","שם תצוגה רשמי");
+    const nameInp=document.createElement("input");
+    nameInp.type="text";nameInp.maxLength=60;nameInp.required=true;
+    nameInp.value=stripEmojis(name||"");
+    nameInp.placeholder="שם תצוגה רשמי";
+    nameInp.addEventListener("input",()=>{nameInp.value=stripEmojis(nameInp.value);});
+    nameLbl.append(nameInp);
+
+    const nickLbl=node("label","identity-field-label","כינוי (יוצג באתר אם הוזן)");
+    const nickInp=document.createElement("input");
+    nickInp.type="text";nickInp.maxLength=40;
+    nickInp.value=stripEmojis(nickname||"");
+    nickInp.placeholder="כינוי (השאירו ריק להצגת השם הרשמי)";
+    nickInp.addEventListener("input",()=>{nickInp.value=stripEmojis(nickInp.value);});
+    nickLbl.append(nickInp);
+
+    const saveBtn=node("button","primary","שמירת פרטים");
+    saveBtn.type="submit";
+    form.onsubmit=async ev=>{
+      ev.preventDefault();
+      try{
+        await CloudService.updateOwnIdentity({displayName:nameInp.value,nickname:nickInp.value});
+        showToast("פרטי השם והכינוי עודכנו.");
+        onRefresh(nameInp.value,personalAreaState.tab);
+      }catch(err){
+        showToast(err?.message||"העדכון לא הצליח.");
+      }
+    };
+    form.append(nameLbl,nickLbl,saveBtn);
+    reqBox.append(form);
+    container.append(reqBox);
+    return;
+  }
+
+  const titleRow=node("div","name-request-head");
+  titleRow.append(
+    node("strong","","בקשה לשינוי שם, כינוי או שם תצוגה רשמי"),
+    node("span","","באישור מנהל בית המדרש בלבד")
+  );
+  reqBox.append(titleRow);
+  reqBox.append(node("p","name-rule-notice","כלל בית המדרש: לאחר ההרשמה, שינוי שם תצוגה רשמי ושינוי כינוי ננעלים לעריכה ישירה ומתאפשרים רק דרך בקשה המאושרת על ידי מנהל בית המדרש. השם שיוצג באתר הוא הכינוי (ואם אין כינוי — השם הרשמי)."));
+
+  const pendingReq=(myNameReqs||[]).find(r=>r.status==="pending");
+  const latestReq=(myNameReqs||[])[0];
+
+  if(pendingReq){
+    const rType=pendingReq.requestType||"displayName";
+    const typeLbl=IDENTITY_REQ_LABELS[rType]||"שינוי שם";
+    const parts=[];
+    if(pendingReq.requestedName)parts.push("שם רשמי: ״"+stripEmojis(pendingReq.requestedName)+"״");
+    if(pendingReq.requestedNickname)parts.push("כינוי: ״"+stripEmojis(pendingReq.requestedNickname)+"״");
+    const row=node("div","name-request-pending");
+    row.append(
+      node("span","status-tag pending-tag","ממתין לאישור מנהל · "+typeLbl),
+      node("span","","הבקשה שלך ("+parts.join(" · ")+") הועברה לאישור מנהל בית המדרש.")
+    );
+    reqBox.append(row);
+  }else{
+    if(latestReq?.status==="rejected"){
+      const rType=latestReq.requestType||"displayName";
+      reqBox.append(node("p","name-request-note","הבקשה הקודמת ("+(IDENTITY_REQ_LABELS[rType]||"שינוי שם")+") לא אושרה. ניתן לשלוח בקשה חדשה."));
+    }
+
+    const form=node("form","identity-request-form");
+    const typeWrap=node("div","choice-pills identity-type-pills");
+    typeWrap.setAttribute("role","radiogroup");
+    typeWrap.setAttribute("aria-label","סוג הבקשה");
+
+    let selectedType="nickname";
+    const nameLbl=node("label","identity-field-label","שם תצוגה רשמי חדש");
+    const nameInp=document.createElement("input");
+    nameInp.type="text";nameInp.maxLength=60;
+    nameInp.placeholder="הזינו את השם הרשמי המבוקש...";
+    nameInp.addEventListener("input",()=>{nameInp.value=stripEmojis(nameInp.value);});
+    nameLbl.append(nameInp);
+
+    const nickLbl=node("label","identity-field-label","כינוי חדש (יוצג באתר)");
+    const nickInp=document.createElement("input");
+    nickInp.type="text";nickInp.maxLength=40;
+    nickInp.placeholder="הזינו את הכינוי המבוקש...";
+    nickInp.addEventListener("input",()=>{nickInp.value=stripEmojis(nickInp.value);});
+    nickLbl.append(nickInp);
+
+    const syncVisibility=()=>{
+      nameLbl.hidden=(selectedType==="nickname");
+      nickLbl.hidden=(selectedType==="displayName");
+      nameInp.required=(selectedType==="displayName"||selectedType==="both");
+      nickInp.required=(selectedType==="nickname"||selectedType==="both");
+    };
+
+    for(const [val,lbl] of [["nickname","שינוי כינוי"],["displayName","שינוי שם רשמי"],["both","שינוי שניהם"]]){
+      const p=node("label","choice-pill");
+      const r=document.createElement("input");
+      r.type="radio";r.name="identityReqType";r.value=val;r.checked=(val===selectedType);
+      r.onchange=()=>{selectedType=val;syncVisibility();};
+      p.append(r,node("span","",lbl));
+      typeWrap.append(p);
+    }
+    syncVisibility();
+
+    const reqBtn=node("button","primary","שליחת בקשה לאישור מנהל");
+    reqBtn.type="submit";
+    form.onsubmit=async ev=>{
+      ev.preventDefault();
+      reqBtn.disabled=true;
+      try{
+        await CloudService.requestIdentityChange({
+          requestType:selectedType,
+          requestedName:nameInp.value,
+          requestedNickname:nickInp.value
+        });
+        showToast("הבקשה נשלחה וממתינה לאישור מנהל בית המדרש.");
+        onRefresh(name,personalAreaState.tab);
+      }catch(err){
+        showToast(err?.message||"שליחת הבקשה לא הצליחה.");
+      }finally{
+        reqBtn.disabled=false;
+      }
+    };
+    form.append(typeWrap,nameLbl,nickLbl,reqBtn);
+    reqBox.append(form);
+  }
+  container.append(reqBox);
+}
+
+function buildPersonalAreaContent(body,{uid,name,nickname,rankId,stats,activity,myNameReqs,isPage=false,initialTab,onRefresh}){
   personalAreaState.uid=uid;
-  personalAreaState.tab=["messages","reactions","tracker"].includes(initialTab)?initialTab:"messages";
+  personalAreaState.tab=["messages","reactions","tracker","details"].includes(initialTab)?initialTab:"messages";
   personalAreaState.activity=activity||{items:[],receivedBreakdown:{},receivedEvents:[],totalReceived:0};
   personalAreaState.nameRequests=myNameReqs||[];
 
@@ -3430,120 +3637,13 @@ function buildPersonalAreaContent(body,{uid,name,nickname,rankId,stats,activity,
   }
   body.append(grid);
 
-  // עריכת כינוי אישי (שדה נפרד nickname — ניתן לעריכה חופשית על ידי המשתמש)
-  const nickBox=node("div","name-request-box nickname-box");
-  const nickHead=node("div","name-request-head");
-  nickHead.append(
-    node("strong","","כינוי אישי"),
-    node("span","","שדה נפרד מהשם הרשמי — ניתן להוסיף או לערוך בכל עת")
-  );
-  nickBox.append(nickHead);
-  const nickForm=node("form","learner-rename-form");
-  const nickInp=document.createElement("input");
-  nickInp.type="text";
-  nickInp.maxLength=40;
-  nickInp.value=stripEmojis(nickname||"");
-  nickInp.placeholder="הוסיפו כינוי אישי (אופציונלי)...";
-  nickInp.addEventListener("input",()=>{nickInp.value=stripEmojis(nickInp.value);});
-  const nickBtn=node("button","outline","שמירת כינוי");
-  nickBtn.type="submit";
-  nickForm.onsubmit=async ev=>{
-    ev.preventDefault();
-    try{
-      const saved=await CloudService.updateOwnNickname(nickInp.value);
-      showToast(saved?"הכינוי האישי נשמר.":"הכינוי האישי הוסר.");
-      onRefresh(name,personalAreaState.tab);
-    }catch(err){
-      showToast(err?.message||"שמירת הכינוי לא הצליחה.");
-    }
-  };
-  nickForm.append(nickInp,nickBtn);
-  nickBox.append(nickForm);
-  body.append(nickBox);
-
-  // החלפת שם התצוגה הרשמי: לאחר ההרשמה מתאפשרת אך ורק דרך בקשה לאישור מנהל בית המדרש
-  if(st.isAdmin){
-    const reqBox=node("div","name-request-box");
-    const titleRow=node("div","name-request-head");
-    titleRow.append(
-      node("strong","","שם תצוגה רשמי"),
-      node("span","","למשתמשים רגילים החלפת שם רשמי דורשת אישור מנהל")
-    );
-    reqBox.append(titleRow);
-    const form=node("form","learner-rename-form");
-    const inp=document.createElement("input");
-    inp.type="text";
-    inp.maxLength=60;
-    inp.value=name;
-    inp.placeholder="שם לתצוגה בבית המדרש";
-    inp.addEventListener("input",()=>{inp.value=stripEmojis(inp.value);});
-    const saveBtn=node("button","primary","עדכון שם");
-    saveBtn.type="submit";
-    form.onsubmit=async ev=>{
-      ev.preventDefault();
-      try{
-        await CloudService.updateOwnDisplayName(inp.value);
-        showToast("שם התצוגה עודכן.");
-        onRefresh(inp.value,personalAreaState.tab);
-      }catch(err){
-        showToast(err?.message||"העדכון לא הצליח.");
-      }
-    };
-    form.append(inp,saveBtn);
-    reqBox.append(form);
-    body.append(reqBox);
-  }else{
-    const reqBox=node("div","name-request-box");
-    const pendingReq=myNameReqs.find(r=>r.status==="pending");
-    const latestReq=myNameReqs[0];
-    const titleRow=node("div","name-request-head");
-    titleRow.append(
-      node("strong","","החלפת שם תצוגה רשמי"),
-      node("span","","באישור מנהל בית המדרש בלבד")
-    );
-    reqBox.append(titleRow);
-    reqBox.append(node("p","name-rule-notice","כלל בית המדרש: לאחר בחירת השם בהרשמה, החלפת שם התצוגה הרשמי מתאפשרת רק באמצעות בקשה המאושרת על ידי מנהל בית המדרש."));
-    if(pendingReq){
-      const row=node("div","name-request-pending");
-      row.append(
-        node("span","status-tag pending-tag","ממתין לאישור מנהל"),
-        node("span","","בקשתך לשינוי השם ל־״"+stripEmojis(pendingReq.requestedName||"")+"״ הועברה לאישור מנהל בית המדרש.")
-      );
-      reqBox.append(row);
-    }else{
-      if(latestReq?.status==="rejected"){
-        reqBox.append(node("p","name-request-note","הבקשה הקודמת לשינוי השם ל־״"+stripEmojis(latestReq.requestedName||"")+"״ לא אושרה. ניתן לשלוח בקשה חדשה."));
-      }
-      const form=node("form","learner-rename-form");
-      const inp=document.createElement("input");
-      inp.type="text";
-      inp.maxLength=60;
-      inp.placeholder="הזינו את השם הרשמי המבוקש...";
-      inp.addEventListener("input",()=>{inp.value=stripEmojis(inp.value);});
-      const reqBtn=node("button","outline","שליחת בקשה לאישור");
-      reqBtn.type="submit";
-      form.onsubmit=async ev=>{
-        ev.preventDefault();
-        try{
-          await CloudService.requestDisplayNameChange(inp.value);
-          showToast("הבקשה לשינוי שם נשלחה וממתינה לאישור מנהל בית המדרש.");
-          onRefresh(name,personalAreaState.tab);
-        }catch(err){
-          showToast(err?.message||"שליחת הבקשה לא הצליחה.");
-        }
-      };
-      form.append(inp,reqBtn);
-      reqBox.append(form);
-    }
-    body.append(reqBox);
-  }
-
   function renderPersonalTabs(){
     tabsEl.replaceChildren();
     const tabDefs=[
       ["messages","ההודעות שלי ("+(personalAreaState.activity.items?.length||0)+")"],
       ["reactions","סימונים שקיבלתי ("+(personalAreaState.activity.totalReceived||0)+")"],
-      ["tracker","לוח הסימון שלי"]
+      ["tracker","לוח הסימון שלי"],
+      ["details","שם וכינוי"]
     ];
     for(const [tid,label] of tabDefs){
       const b=button(label,"tab"+(personalAreaState.tab===tid?" active":""),()=>switchTab(tid));
@@ -3553,6 +3653,8 @@ function buildPersonalAreaContent(body,{uid,name,nickname,rankId,stats,activity,
       renderPersonalMessagesTab(tabBody,personalAreaState.activity,isPage);
     }else if(personalAreaState.tab==="reactions"){
       renderPersonalReactionsTab(tabBody,personalAreaState.activity,isPage);
+    }else if(personalAreaState.tab==="details"){
+      renderPersonalIdentityTab(tabBody,{name,nickname,myNameReqs:personalAreaState.nameRequests,onRefresh});
     }else{
       renderPersonalTrackerTab(tabBody);
     }
@@ -3613,16 +3715,17 @@ function personalAreaPage(initialTab="messages"){
     if(lastView!=="personal")return;
     const name=stripEmojis(prof?.displayName||fallbackName);
     const nickname=stripEmojis(prof?.nickname??fallbackNick);
+    const publicName=getPublicLearnerName({displayName:name,nickname});
     const rankId=prof?.rank||fallbackRank;
     const stats=prof?.stats||{messages:0,reactions:0,chidushim:0,articles:0};
 
     surface.replaceChildren();
     const header=node("div","personal-page-header");
     const titleWrap=node("div","learner-head");
-    const nameGroup=node("div","learner-name-group");
-    nameGroup.append(node("h1","personal-page-title",name));
-    if(nickname)nameGroup.append(node("span","learner-nick-pill","כינוי: "+nickname));
-    titleWrap.append(nameGroup,node("span","rank-badge rank-"+rankId,getRankLabel(rankId)));
+    titleWrap.append(
+      node("h1","personal-page-title",publicName),
+      node("span","rank-badge rank-"+rankId,getRankLabel(rankId))
+    );
     header.append(titleWrap);
     surface.append(header);
 
@@ -3670,15 +3773,16 @@ async function openLearnerCard(uid,fallbackName="לומד",fallbackRank="mevakes
   }
   const name=stripEmojis(prof?.displayName||fallbackName||"לומד");
   const nickname=stripEmojis(prof?.nickname||"");
+  const publicName=getPublicLearnerName({displayName:name,nickname},fallbackName||"לומד");
   const rankId=prof?.rank||fallbackRank||"mevakesh";
   const stats=prof?.stats||{messages:0,reactions:0,chidushim:0,articles:0};
 
   body.replaceChildren();
   const head=node("div","learner-head");
-  const nameGroup=node("div","learner-name-group");
-  nameGroup.append(node("h3","learner-name",name));
-  if(nickname)nameGroup.append(node("span","learner-nick-pill","כינוי: "+nickname));
-  head.append(nameGroup,node("span","rank-badge rank-"+rankId,getRankLabel(rankId)));
+  head.append(
+    node("h3","learner-name",publicName),
+    node("span","rank-badge rank-"+rankId,getRankLabel(rankId))
+  );
 
   if(isSelf){
     const fullLink=link("לאזור האישי ←","#personal","learner-open-full");
@@ -3703,7 +3807,7 @@ async function openLearnerCard(uid,fallbackName="לומד",fallbackRank="mevakes
     if(st.signedIn&&uid&&uid!==st.user?.uid){
       const msgBtn=button("","primary full learner-dm-btn",()=>{
         dlg.close();
-        openChatDialog({uid,name,rank:rankId});
+        openChatDialog({uid,name:publicName,rank:rankId});
       });
       msgBtn.innerHTML=chatIconSvg+"<span>שלח הודעה פרטית</span>";
       body.append(msgBtn);
@@ -3743,7 +3847,7 @@ function renderAdminDialogContent(){
   const tabDefs=[["pending","ממתינות לאישור ("+msgPendingCnt+")"]];
   if(st.isAdmin){
     tabDefs.push(
-      ["names","בקשות שינוי שם ("+namePendingCnt+")"],
+      ["names","בקשות שינוי שם / כינוי ("+namePendingCnt+")"],
       ["users","ניהול משתמשים"],
       ["reports","דיווחים"]
     );
@@ -3771,40 +3875,55 @@ function renderAdminDialogContent(){
 function renderAdminNameRequestsTab(bodyEl){
   const list=pendingModData.nameRequests||[];
   if(!list.length){
-    bodyEl.append(node("p","empty","אין כרגע בקשות שינוי שם הממתינות לאישור."));
+    bodyEl.append(node("p","empty","אין כרגע בקשות שינוי שם או כינוי הממתינות לאישור."));
     return;
   }
   for(const req of list){
+    const rType=["displayName","nickname","both"].includes(req.requestType)?req.requestType:"displayName";
+    const typeLbl=IDENTITY_REQ_LABELS[rType]||"שינוי שם רשמי";
     const card=node("article","admin-card");
     const head=node("div","admin-card-head");
     const left=node("div","author-line");
     left.append(
-      node("span","status-tag pending-tag","בקשת שינוי שם"),
+      node("span","status-tag pending-tag",typeLbl),
       node("span","rank-badge rank-"+(req.userRank||"mevakesh"),getRankLabel(req.userRank||"mevakesh"))
     );
     head.append(left);
     card.append(head);
 
-    const diff=node("div","name-change-arrow");
-    diff.append(
-      node("span","name-old",stripEmojis(req.currentName||"לומד")),
-      node("span","name-arrow-sep","←"),
-      node("strong","name-new",stripEmojis(req.requestedName||""))
-    );
-    card.append(diff);
+    if(rType==="displayName"||rType==="both"){
+      const diffName=node("div","name-change-arrow");
+      diffName.append(
+        node("span","name-field-tag","שם רשמי:"),
+        node("span","name-old",stripEmojis(req.currentName||"לומד")),
+        node("span","name-arrow-sep","←"),
+        node("strong","name-new",stripEmojis(req.requestedName||""))
+      );
+      card.append(diffName);
+    }
+    if(rType==="nickname"||rType==="both"){
+      const diffNick=node("div","name-change-arrow");
+      diffNick.append(
+        node("span","name-field-tag","כינוי:"),
+        node("span","name-old",stripEmojis(req.currentNickname||"")||"ללא כינוי"),
+        node("span","name-arrow-sep","←"),
+        node("strong","name-new",stripEmojis(req.requestedNickname||""))
+      );
+      card.append(diffNick);
+    }
 
     const modBar=node("div","inline-mod-bar");
     modBar.append(
-      button("אישור ועדכון שם","mod-approve-btn",async ()=>{
+      button("אישור ועדכון","mod-approve-btn",async ()=>{
         try{
           await CloudService.resolveNameRequest(req.id,true);
-          showToast("השם אושר ועודכן בפרופיל הלומד.");
+          showToast("הבקשה אושרה והפרטים עודכנו בפרופיל הלומד.");
         }catch(err){showToast(err?.message||"אישור הבקשה לא הצליח.");}
       }),
       button("דחייה","mod-reject-btn",async ()=>{
         try{
           await CloudService.resolveNameRequest(req.id,false);
-          showToast("בקשת שינוי השם נדחתה.");
+          showToast("הבקשה נדחתה.");
         }catch(err){showToast(err?.message||"דחיית הבקשה לא הצליחה.");}
       })
     );
@@ -4535,7 +4654,7 @@ function editNote(mode,e=null,prefill=null){
   updateEditorQuoteUI();
 
   const st=getAuth();
-  const defaultAuthor=st.profile?.displayName||localProfile()||"לומד";
+  const defaultAuthor=getPublicLearnerName(st.profile,localProfile()||"לומד");
   $("editAuthor").value=stripEmojis(mode==="edit"?(e.authorName||e.author||defaultAuthor):defaultAuthor);
   $("editSource").value=stripEmojis(mode==="edit"?e.source||"":(prefill?.source||""));
 
@@ -4585,7 +4704,7 @@ $("editForm").onsubmit=async ev=>{
     text,
     html,
     format:{font:editorFormat.font,size:2},
-    author:stripEmojis($("editAuthor").value).trim()||st.profile?.displayName||"לומד",
+    author:stripEmojis($("editAuthor").value).trim()||getPublicLearnerName(st.profile),
     source:stripEmojis($("editSource").value).trim(),
     quote:(editorQuote&&editorQuote.text)?{text:stripEmojis(editorQuote.text),author:stripEmojis(editorQuote.author||"")}:null
   };
@@ -4788,7 +4907,7 @@ $("onboardingForm")?.addEventListener("submit",async ev=>{
   try{
     await CloudService.completeInitialNameSetup(chosen,nick);
     $("onboardingDialog")?.close();
-    showToast("ברוך הבא לבית המדרש, "+chosen+"!");
+    showToast("ברוך הבא לבית המדרש, "+(nick||chosen)+"!");
   }catch(err){
     showToast(err?.message||"שמירת השם לא הצליחה.");
   }finally{

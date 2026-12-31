@@ -6,7 +6,7 @@ function welcomePage() {
   const authSt = typeof CloudService !== "undefined" ? CloudService.getAuthState() : { signedIn: false };
   const heroImgSrc = (typeof ASSET_ROOT !== "undefined" ? ASSET_ROOT : "assets/") + "welcome/beit_midrash_hero.jpg";
   const escHtml = s => String(s || "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
-  const rawName = authSt.profile?.displayName || "לומד";
+  const rawName = (authSt.profile?.nickname || "").trim() || authSt.profile?.displayName || "לומד";
   const safeName = escHtml(typeof stripEmojis === "function" ? stripEmojis(rawName) : rawName);
   const safeRankLabel = escHtml(typeof getRankLabel === "function" ? getRankLabel(authSt.rankId) : "מבקש תורה");
 
@@ -309,7 +309,11 @@ function welcomePage() {
 function localProfile() {
   if (typeof CloudService !== "undefined") {
     const st = CloudService.getAuthState();
-    if (st.signedIn && st.profile?.displayName) return st.profile.displayName;
+    if (st.signedIn) {
+      const nick = (st.profile?.nickname || "").trim();
+      if (nick) return nick;
+      if (st.profile?.displayName) return st.profile.displayName;
+    }
   }
   return "";
 }
