@@ -2102,7 +2102,7 @@ function renderTzuratHaDafSheet(info){
   const seq=++tzuratRenderSeq;
   const sheet=node("section","tzurat-daf-sheet"+(tzuratRashiFont?" use-rashi-font":""));
   sheet.id="tzuratDafSheet";
-  sheet.setAttribute("aria-label","תצוגת כצורת הדף — "+info.part.name+" "+chapterName(info));
+  sheet.setAttribute("aria-label","תצוגת עם רש״י — "+info.part.name+" "+chapterName(info));
 
   const upperGrid=node("div","tzurat-upper-grid");
   const rashiCol=node("aside","tzurat-col tzurat-rashi-col");
@@ -2618,7 +2618,7 @@ function reader(info){
   tools.append(readModeBtn);
 
   if(info.part.kind==="bavli"&&!info.book.sample){
-    const tzuratBtn=button("כצורת הדף","outline tzurat-toggle-btn tzurat-desktop-only"+(tzuratHadafMode?" is-active-tool":""),()=>{
+    const tzuratBtn=button("עם רש״י","outline tzurat-toggle-btn tzurat-desktop-only"+(tzuratHadafMode?" is-active-tool":""),()=>{
       setTzuratHadafMode(!tzuratHadafMode);
       updatePanel();
     });
@@ -5333,7 +5333,7 @@ function updatePanel(){
   const tzBtn=$("tzuratHadafBtn");
   if(tzBtn){
     tzBtn.hidden=!(readingMode&&active?.part?.kind==="bavli");
-    tzBtn.textContent="כצורת הדף";
+    tzBtn.textContent="עם רש״י";
     tzBtn.classList.toggle("is-active-tool",isBavliTzurat);
     tzBtn.setAttribute("aria-pressed",String(isBavliTzurat));
   }
