@@ -63,6 +63,21 @@ service cloud.firestore {
           && request.resource.data.displayName is string
           && request.resource.data.displayName.size() > 0
           && request.resource.data.displayName.size() <= 60)
+        /* בחירת שם תצוגה ראשוני (חד-פעמית בהרשמה בלבד) */
+        || (request.auth.uid == uid
+          && resource.data.needsNameSetup == true
+          && request.resource.data.needsNameSetup == false
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'nickname', 'needsNameSetup', 'updatedAt'])
+          && request.resource.data.displayName is string
+          && request.resource.data.displayName.size() >= 2
+          && request.resource.data.displayName.size() <= 60
+          && request.resource.data.nickname is string
+          && request.resource.data.nickname.size() <= 40)
+        /* המשתמש עצמו יכול להוסיף או לערוך כינוי אישי (nickname) בלבד */
+        || (request.auth.uid == uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nickname', 'updatedAt'])
+          && request.resource.data.nickname is string
+          && request.resource.data.nickname.size() <= 40)
         /* המשתמש עצמו יכול לעדכן סטטיסטיקות בלבד (לעולם לא לשנות לעצמו דרגה או שם תצוגה ישירות) */
         || (request.auth.uid == uid
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stats', 'updatedAt'])
@@ -105,6 +120,65 @@ service cloud.firestore {
     /* לוח סימון לימוד אישי (יומן הספקים) - קריאה וכתיבה לבעל החשבון בלבד */
     match /study_progress/{uid} {
       allow read, create, update, delete: if isSignedIn() && request.auth.uid == uid;
+    }
+
+    /* התראות פנימיות למשתמשים - גישה לבעל ההתראה בלבד */
+    match /notifications/{notifId} {
+      allow read: if isSignedIn() && resource.data.recipientUid == request.auth.uid;
+
+      allow create: if isSignedIn()
+        && request.resource.data.recipientUid is string
+        && request.resource.data.recipientUid.size() > 0
+        && request.resource.data.recipientUid != request.auth.uid
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0
+        && request.resource.data.title.size() <= 160
+        && request.resource.data.isRead == false;
+
+      allow update: if isSignedIn()
+        && resource.data.recipientUid == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead'])
+        && request.resource.data.isRead is bool;
+
+      allow delete: if isSignedIn() && resource.data.recipientUid == request.auth.uid;
+    }
+
+    /* צ'אט אישי 1 על 1 - קריאה וכתיבה למשתתפים בלבד */
+    match /private_chats/{chatId} {
+      function isParticipant() {
+        return isSignedIn()
+          && resource.data.participants is list
+          && request.auth.uid in resource.data.participants;
+      }
+
+      function isParentParticipant() {
+        return isSignedIn()
+          && request.auth.uid in get(/databases/$(database)/documents/private_chats/$(chatId)).data.participants;
+      }
+
+      allow read: if isParticipant();
+
+      allow create: if isSignedIn()
+        && request.resource.data.participants is list
+        && request.resource.data.participants.size() == 2
+        && request.auth.uid in request.resource.data.participants;
+
+      allow update: if isParticipant()
+        && request.resource.data.participants == resource.data.participants;
+
+      allow delete: if false;
+
+      match /messages/{messageId} {
+        allow read: if isParentParticipant();
+
+        allow create: if isParentParticipant()
+          && request.resource.data.senderUid == request.auth.uid
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 1500;
+
+        allow update, delete: if false;
+      }
     }
 
     /* שאלות, חידושים ומאמרים */

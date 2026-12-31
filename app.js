@@ -410,24 +410,38 @@ function sumEntryReactions(entry){
 
 function formatEntryRefShort(entry){
   if(entry?.refLabel)return stripEmojis(entry.refLabel);
-  const item=lookup.get(entry?.partId);
+  const unitParts=String(entry?.unitKey||"").split(":");
+  const partId=entry?.partId||unitParts[0];
+  const item=lookup.get(partId);
   if(!item)return "";
   const part=item.part;
-  const ch=Number(entry.chapter)||1;
-  const v=Number(entry.verse)||1;
+  const ch=Number(entry?.chapter)||Number(unitParts[1])||1;
+  const v=Number(entry?.verse)||Number(unitParts[2])||1;
   const chLbl=part.labels?.[ch-1]||("פרק "+heb(ch));
   const uLbl=part.kind==="bavli"?"שורה":part.kind==="yerushalmi"?"קטע":part.kind==="mishnah"?"משנה":"פסוק";
   return part.name+" · "+chLbl+" · "+uLbl+" "+heb(v);
 }
 
 function entryHref(entry,focusId=""){
-  const partId=entry?.partId||String(entry?.unitKey||"").split(":")[0];
-  const ch=Number(entry?.chapter)||Number(String(entry?.unitKey||"").split(":")[1])||1;
-  const v=Number(entry?.verse)||Number(String(entry?.unitKey||"").split(":")[2])||1;
+  const unitParts=String(entry?.unitKey||"").split(":");
+  const partId=entry?.partId||unitParts[0];
+  const ch=Number(entry?.chapter)||Number(unitParts[1])||1;
+  const v=Number(entry?.verse)||Number(unitParts[2])||1;
   if(!partId||!lookup.has(partId))return "#home";
   const tab=(entry.kind==="h"||entry.parentKind==="h")?"/innovations":"/discussion";
   const targetFocus=focusId||entry?.id||"";
   return readUrl(partId,ch,v)+tab+(targetFocus?"?focus="+enc(targetFocus):"");
+}
+
+function navigateToSourceHash(href,closeDlgId=""){
+  if(!href)return;
+  panelClosed=false;
+  if(closeDlgId)$(closeDlgId)?.close();
+  if(location.hash===href){
+    render(true);
+  }else{
+    location.hash=href;
+  }
 }
 
 function entrySnippet(entry,maxLen=135){
@@ -915,20 +929,185 @@ function hasEmojis(str){
   return stripEmojis(s)!==s;
 }
 
-/* ---------- Safe Formatted Text (Fonts, Sizes, Bold, Underline) ---------- */
+/* ---------- Safe Formatted Text (Fonts, 3 Inline Size Levels, Bold, Underline) ---------- */
 const ALLOWED_FONTS=new Set(["normal","handwriting","stam","rashi"]);
+const ALLOWED_SIZE_CLASSES=new Set(["fs-1","fs-2","fs-3"]);
+const SIZE_LEVEL_NAMES={1:"קטן",2:"רגיל",3:"גדול"};
 let editorFormat={font:"normal",size:2};
 let editorQuote=null;
 
+function clampSizeLevel(lvl){
+  const n=Number(lvl);
+  if(n<=1)return 1;
+  if(n>=3)return 3;
+  return 2;
+}
+
+function updateSizeBadgeUI(){
+  const lvl=clampSizeLevel(editorFormat.size);
+  editorFormat.size=lvl;
+  const badge=$("fmtSizeBadge");
+  if(badge){
+    badge.textContent=String(lvl);
+    badge.title="רמת גודל גופן: "+lvl+" ("+SIZE_LEVEL_NAMES[lvl]+")";
+    badge.setAttribute("aria-label","גודל גופן רמה "+lvl+" — "+SIZE_LEVEL_NAMES[lvl]);
+  }
+  const inc=$("fmtIncSize"),dec=$("fmtDecSize");
+  if(inc)inc.disabled=lvl>=3;
+  if(dec)dec.disabled=lvl<=1;
+}
+
 function applyEditorFormatClasses(){
   const box=$("editRichText");
-  if(!box)return;
-  box.className="rich-editor font-"+editorFormat.font+" size-"+editorFormat.size;
+  if(box){
+    box.className="rich-editor font-"+editorFormat.font;
+  }
   const sel=$("editFont");
   if(sel)sel.value=editorFormat.font;
-  const inc=$("fmtIncSize"),dec=$("fmtDecSize");
-  if(inc)inc.disabled=editorFormat.size>=4;
-  if(dec)dec.disabled=editorFormat.size<=1;
+  updateSizeBadgeUI();
+}
+
+function findEnclosingSizeSpan(nodeEl,rootBox){
+  let cur=nodeEl;
+  while(cur&&cur!==rootBox){
+    if(cur.nodeType===1&&cur.tagName==="SPAN"){
+      for(const cls of ALLOWED_SIZE_CLASSES){
+        if(cur.classList.contains(cls))return cur;
+      }
+    }
+    cur=cur.parentNode;
+  }
+  return null;
+}
+
+function getSizeLevelFromSpan(spanEl){
+  if(!spanEl)return 2;
+  if(spanEl.classList.contains("fs-1"))return 1;
+  if(spanEl.classList.contains("fs-3"))return 3;
+  return 2;
+}
+
+function syncCurrentSizeFromCaret(){
+  const box=$("editRichText");
+  if(!box)return;
+  const sel=window.getSelection?.();
+  if(!sel||!sel.rangeCount)return;
+  const anchor=sel.anchorNode;
+  if(!anchor||!box.contains(anchor))return;
+  const span=findEnclosingSizeSpan(anchor.nodeType===1?anchor:anchor.parentNode,box);
+  editorFormat.size=getSizeLevelFromSpan(span);
+  updateSizeBadgeUI();
+}
+
+function unwrapNestedSizeSpans(container){
+  const spans=[...container.querySelectorAll("span")];
+  for(const sp of spans){
+    const isSize=[...ALLOWED_SIZE_CLASSES].some(c=>sp.classList.contains(c));
+    if(isSize){
+      while(sp.firstChild)sp.parentNode.insertBefore(sp.firstChild,sp);
+      sp.remove();
+    }
+  }
+}
+
+function splitSizeSpanAtRange(spanEl,range){
+  const afterRange=document.createRange();
+  afterRange.setStart(range.endContainer,range.endOffset);
+  afterRange.setEndAfter(spanEl.lastChild||spanEl);
+  const afterFrag=afterRange.extractContents();
+  const hasAfterContent=(afterFrag.textContent||"").replace(/\u200B/g,"").length>0||Boolean(afterFrag.querySelector?.("br"));
+  if(hasAfterContent){
+    const clone=document.createElement("span");
+    clone.className=spanEl.className;
+    clone.append(afterFrag);
+    spanEl.after(clone);
+  }
+  const hasBeforeContent=(spanEl.textContent||"").replace(/\u200B/g,"").length>0||Boolean(spanEl.querySelector?.("br"));
+  if(!hasBeforeContent){
+    const parent=spanEl.parentNode;
+    const nextRef=spanEl.nextSibling;
+    spanEl.remove();
+    return {parent,beforeNode:nextRef};
+  }
+  return {parent:spanEl.parentNode,beforeNode:spanEl.nextSibling};
+}
+
+function applyInlineFontSize(targetLevel){
+  const box=$("editRichText");
+  if(!box)return;
+  const lvl=clampSizeLevel(targetLevel);
+  editorFormat.size=lvl;
+  updateSizeBadgeUI();
+
+  box.focus();
+  const sel=window.getSelection?.();
+  if(!sel)return;
+  let range;
+  if(sel.rangeCount&&box.contains(sel.getRangeAt(0).commonAncestorContainer)){
+    range=sel.getRangeAt(0);
+  }else{
+    range=document.createRange();
+    range.selectNodeContents(box);
+    range.collapse(false);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+
+  // מצב א׳: טקסט מסומן — משנה רק את הקטע המסומן
+  if(!range.collapsed){
+    const extracted=range.extractContents();
+    unwrapNestedSizeSpans(extracted);
+    const wrap=document.createElement("span");
+    wrap.className="fs-"+lvl;
+    wrap.append(extracted);
+    // אם הסמן היה בתוך span גודל קיים — נפצל אותו כדי שהטקסט שלפני ואחרי לא יושפעו
+    const hostSpan=findEnclosingSizeSpan(range.startContainer.nodeType===1?range.startContainer:range.startContainer.parentNode,box);
+    if(hostSpan){
+      const {parent,beforeNode}=splitSizeSpanAtRange(hostSpan,range);
+      parent.insertBefore(wrap,beforeNode);
+    }else{
+      range.insertNode(wrap);
+    }
+    const nextRange=document.createRange();
+    nextRange.selectNodeContents(wrap);
+    sel.removeAllRanges();
+    sel.addRange(nextRange);
+    updateToolbarActiveStates();
+    return;
+  }
+
+  // מצב ב׳: מהסמן והלאה בזמן כתיבה (בלי לשנות טקסט קודם)
+  const hostSpan=findEnclosingSizeSpan(range.startContainer.nodeType===1?range.startContainer:range.startContainer.parentNode,box);
+  if(hostSpan&&(hostSpan.textContent||"").replace(/\u200B/g,"").length===0){
+    hostSpan.className="fs-"+lvl;
+    const zw=document.createTextNode("\u200B");
+    hostSpan.replaceChildren(zw);
+    const caretRange=document.createRange();
+    caretRange.setStart(zw,1);
+    caretRange.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(caretRange);
+    updateToolbarActiveStates();
+    return;
+  }
+
+  const fresh=document.createElement("span");
+  fresh.className="fs-"+lvl;
+  const zw=document.createTextNode("\u200B");
+  fresh.append(zw);
+
+  if(hostSpan){
+    const {parent,beforeNode}=splitSizeSpanAtRange(hostSpan,range);
+    parent.insertBefore(fresh,beforeNode);
+  }else{
+    range.insertNode(fresh);
+  }
+  const caretRange=document.createRange();
+  caretRange.setStart(zw,1);
+  caretRange.collapse(true);
+  sel.removeAllRanges();
+  sel.addRange(caretRange);
+  updateToolbarActiveStates();
 }
 
 function updateToolbarActiveStates(){
@@ -939,18 +1118,25 @@ function updateToolbarActiveStates(){
     bBtn.classList.toggle("active",document.queryCommandState("bold"));
     uBtn.classList.toggle("active",document.queryCommandState("underline"));
   }catch{}
+  syncCurrentSizeFromCaret();
 }
 
 function sanitizeDomToSafeFragment(rootNode){
   const frag=document.createDocumentFragment();
-  const walk=(src,target,bold,underline)=>{
+  const walk=(src,target,bold,underline,sizeCls)=>{
     for(const child of src.childNodes){
       if(child.nodeType===3){
-        const clean=stripEmojis(child.nodeValue||"");
+        const clean=stripEmojis((child.nodeValue||"").replace(/\u200B/g,""));
         if(!clean)continue;
         let out=document.createTextNode(clean);
         if(underline){const u=document.createElement("u");u.append(out);out=u;}
         if(bold){const s=document.createElement("strong");s.append(out);out=s;}
+        if(sizeCls&&ALLOWED_SIZE_CLASSES.has(sizeCls)&&sizeCls!=="fs-2"){
+          const sp=document.createElement("span");
+          sp.className=sizeCls;
+          sp.append(out);
+          out=sp;
+        }
         target.append(out);
       }else if(child.nodeType===1){
         const tag=child.tagName.toLowerCase();
@@ -965,11 +1151,17 @@ function sanitizeDomToSafeFragment(rootNode){
         const st=child.style||{};
         const nextBold=bold||tag==="b"||tag==="strong"||st.fontWeight==="bold"||Number(st.fontWeight)>=600;
         const nextUnder=underline||tag==="u"||(st.textDecoration&&st.textDecoration.includes("underline"));
-        walk(child,target,nextBold,nextUnder);
+        let nextSize=sizeCls;
+        if(tag==="span"&&child.classList){
+          for(const cls of ALLOWED_SIZE_CLASSES){
+            if(child.classList.contains(cls)){nextSize=cls;break;}
+          }
+        }
+        walk(child,target,nextBold,nextUnder,nextSize);
       }
     }
   };
-  walk(rootNode,frag,false,false);
+  walk(rootNode,frag,false,false,"");
   return frag;
 }
 
@@ -980,15 +1172,19 @@ function serializeSafeFragment(frag){
   while(tmp.firstChild&&tmp.firstChild.nodeName==="BR")tmp.firstChild.remove();
   while(tmp.lastChild&&tmp.lastChild.nodeName==="BR")tmp.lastChild.remove();
   const html=tmp.innerHTML;
-  const text=stripEmojis(tmp.innerText||tmp.textContent||"").trim();
+  const text=stripEmojis((tmp.innerText||tmp.textContent||"").replace(/\u200B/g,"")).trim();
   return {html,text};
 }
 
 function renderFormattedBody(item){
   const fmt=item?.format||{};
   const font=ALLOWED_FONTS.has(fmt.font)?fmt.font:"normal";
-  const size=Math.max(1,Math.min(4,Number(fmt.size)||2));
-  const div=node("div","formatted-body font-"+font+" size-"+size);
+  const hasInlineSizes=typeof item?.html==="string"&&/class=["']fs-[123]["']/.test(item.html);
+  // תמיכה לאחור ברשומות ישנות עם גודל אחיד, ורשומות חדשות משתמשות ב-fs-1/fs-2/fs-3 פנימיים
+  const legacySizeClass=(!hasInlineSizes&&fmt.size&&Number(fmt.size)!==2)
+    ? (" size-"+Math.max(1,Math.min(4,Number(fmt.size)||2)))
+    : "";
+  const div=node("div","formatted-body font-"+font+legacySizeClass);
   if(item?.html){
     const parsed=document.createElement("div");
     parsed.innerHTML=item.html;
@@ -1499,6 +1695,9 @@ function locationInfo(){
   const params=new URLSearchParams(queryPart);
   const focusId=params.get("focus")||"";
   const p=pathPart.split("/").map(decodeURIComponent);
+  if(p[0]==="personal"){
+    return {view:"personal",personalTab:p[1]||"messages"};
+  }
   if(p[0]==="daf-yomi"&&typeof StudyCalendar!=="undefined"){
     const {daf}=StudyCalendar.getScheduleSync();
     if(daf&&lookup.has(daf.tractateId)){
@@ -1725,14 +1924,7 @@ function reader(info){
       enterFocusForVerse(vNum);
     });
     unit.append(a);
-    const actions=node("div","unit-actions");
-    for(const [name,route] of [["מפרשים","commentary"],["שקלא וטריא","discussion"],["חידושים","innovations"]]){
-      const action=link(name,readUrl(info.part.id,info.chapter,vNum)+"/"+route,"comment-link");
-      action.setAttribute("aria-label",name+" · "+label);
-      action.addEventListener("click",()=>{panelClosed=false;});
-      actions.append(action);
-    }
-    unit.append(actions);verses.append(unit);
+    verses.append(unit);
   });
   const hintEl=node("div","read-hint","לחיצה על פסוק או קטע פותחת אותו בחלון הלימוד · לחיצה כפולה פותחת מצב מיקוד על כל המסך.");
   hintEl.id="readHint";
@@ -2292,12 +2484,430 @@ let cloudUnitKey="";
 let cloudEntries=[];
 let cloudLoaded=false;
 let pendingModData={entries:[],replies:[],nameRequests:[],messageTotal:0,total:0};
+let notificationsData={items:[],unreadCount:0};
+let notifDropdownOpen=false;
+let chatsData={items:[],totalUnread:0};
+let activeChatState={chatId:"",otherUid:"",otherName:"",otherRank:"mevakesh",messages:[],loading:false,pickerOpen:false,directory:[]};
+let chatMessagesUnsub=null;
 let adminActiveTab="pending";
+
+const bellIconSvg='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 17h5l-1.4-1.4A2 2 0 0 1 18 14.2V11a6 6 0 1 0-12 0v3.2c0 .5-.2 1-.6 1.4L4 17h5m6 0a3 3 0 0 1-6 0m6 0H9"/></svg>';
+const chatIconSvg='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a8.5 8.5 0 0 1-8.5 8.5c-1.4 0-2.7-.3-3.9-.9L3 21l1.4-4.7A8.5 8.5 0 1 1 21 12Z"/><path d="M8.5 11.5h7M8.5 14.5h4.5"/></svg>';
+
+function formatRelativeHebrewTime(ts){
+  if(!ts)return "עכשיו";
+  const ms=typeof ts.toMillis==="function"?ts.toMillis():(typeof ts.seconds==="number"?ts.seconds*1000:Number(ts)||0);
+  if(!ms)return "עכשיו";
+  const diffSec=Math.max(0,Math.floor((Date.now()-ms)/1000));
+  if(diffSec<60)return "לפני רגע";
+  const diffMin=Math.floor(diffSec/60);
+  if(diffMin<60)return diffMin===1?"לפני דקה":"לפני "+diffMin+" דקות";
+  const diffHr=Math.floor(diffMin/60);
+  if(diffHr<24)return diffHr===1?"לפני שעה":"לפני "+diffHr+" שעות";
+  const diffDays=Math.floor(diffHr/24);
+  if(diffDays===1)return "אתמול";
+  if(diffDays<7)return "לפני "+diffDays+" ימים";
+  return new Date(ms).toLocaleDateString("he-IL");
+}
+
+function navigateToNotification(notif){
+  notifDropdownOpen=false;
+  renderAuthBar();
+  if(notif?.id&&typeof CloudService!=="undefined"){
+    CloudService.markNotificationRead(notif.id);
+  }
+  const target=notif?.targetHash||"#home";
+  if(target==="#admin/pending"){openAdminDialog("pending");return;}
+  if(target==="#admin/names"){openAdminDialog("names");return;}
+  if(target==="#admin/reports"){openAdminDialog("reports");return;}
+  if(target.startsWith("#chat/")){
+    const cId=decodeURIComponent(target.slice(6));
+    openChatInboxByChatId(cId);
+    return;
+  }
+  if(target.startsWith("#personal")){
+    navigateToSourceHash(target);
+    return;
+  }
+  navigateToSourceHash(target);
+}
+
+function closeNotifDropdown(){
+  if(!notifDropdownOpen)return;
+  notifDropdownOpen=false;
+  const dd=document.querySelector(".notif-dropdown");
+  if(dd)dd.hidden=true;
+  const btn=document.querySelector(".notif-bell-btn");
+  if(btn)btn.setAttribute("aria-expanded","false");
+}
+
+function buildNotifBellWidget(){
+  const wrap=node("div","notif-wrap");
+  const bellBtn=button("","notif-bell-btn"+(notificationsData.unreadCount>0?" has-unread":""),ev=>{
+    ev.stopPropagation();
+    notifDropdownOpen=!notifDropdownOpen;
+    const dd=wrap.querySelector(".notif-dropdown");
+    if(dd)dd.hidden=!notifDropdownOpen;
+    bellBtn.setAttribute("aria-expanded",String(notifDropdownOpen));
+  });
+  bellBtn.setAttribute("aria-label","התראות"+(notificationsData.unreadCount>0?" ("+notificationsData.unreadCount+" חדשות)":""));
+  bellBtn.setAttribute("aria-expanded",String(notifDropdownOpen));
+  bellBtn.title="התראות";
+  bellBtn.innerHTML=bellIconSvg;
+  if(notificationsData.unreadCount>0){
+    bellBtn.append(node("span","notif-badge",notificationsData.unreadCount>99?"99+":String(notificationsData.unreadCount)));
+  }
+
+  const dd=node("div","notif-dropdown");
+  dd.hidden=!notifDropdownOpen;
+  dd.setAttribute("role","region");
+  dd.setAttribute("aria-label","רשימת התראות");
+
+  const head=node("div","notif-dd-head");
+  head.append(node("strong","","התראות"));
+  if(notificationsData.unreadCount>0){
+    head.append(button("סמן הכל כנקרא","notif-mark-all-btn",async ev=>{
+      ev.stopPropagation();
+      await CloudService.markAllNotificationsRead();
+    }));
+  }
+  dd.append(head);
+
+  const listWrap=node("div","notif-dd-list");
+  const items=notificationsData.items||[];
+  const unread=items.filter(n=>!n.isRead);
+  const read=items.filter(n=>n.isRead);
+
+  if(!items.length){
+    listWrap.append(node("p","notif-empty","אין התראות עדיין."));
+  }else{
+    const appendGroup=(label,arr,isUnread)=>{
+      if(!arr.length)return;
+      listWrap.append(node("div","notif-group-title",label));
+      for(const n of arr){
+        const row=button("","notif-item"+(isUnread?" is-unread":" is-read"),()=>navigateToNotification(n));
+        const top=node("div","notif-item-top");
+        if(isUnread)top.append(node("span","notif-unread-dot",""));
+        top.append(node("strong","notif-item-title",stripEmojis(n.title||"התראה")));
+        row.append(top);
+        if(n.body)row.append(node("p","notif-item-body",stripEmojis(n.body)));
+        row.append(node("span","notif-item-time",formatRelativeHebrewTime(n.createdAt)));
+        listWrap.append(row);
+      }
+    };
+    appendGroup("חדשות ("+unread.length+")",unread,true);
+    appendGroup("נקראו",read,false);
+  }
+  dd.append(listWrap);
+  wrap.append(bellBtn,dd);
+  return wrap;
+}
+
+function buildChatInboxButton(){
+  const btn=button("","chat-inbox-btn"+(chatsData.totalUnread>0?" has-unread":""),()=>{
+    closeNotifDropdown();
+    openChatDialog();
+  });
+  btn.setAttribute("aria-label","הודעות פרטיות"+(chatsData.totalUnread>0?" ("+chatsData.totalUnread+" שלא נקראו)":""));
+  btn.title="הודעות פרטיות";
+  btn.innerHTML=chatIconSvg;
+  if(chatsData.totalUnread>0){
+    btn.append(node("span","notif-badge chat-unread-badge",chatsData.totalUnread>99?"99+":String(chatsData.totalUnread)));
+  }
+  return btn;
+}
+
+function appendSafeTextWithLinks(container,rawText){
+  const text=stripEmojis(String(rawText||""));
+  const urlRe=/(https?:\/\/[^\s<>"']+|#(?:read|daf-yomi|home|tanakh|gemara|yerushalmi|mishnah)[^\s<>"']*)/gi;
+  let lastIdx=0,m;
+  while((m=urlRe.exec(text))!==null){
+    if(m.index>lastIdx)container.append(document.createTextNode(text.slice(lastIdx,m.index)));
+    const href=m[0];
+    const a=document.createElement("a");
+    a.className="chat-msg-link";
+    a.textContent=href;
+    if(href.startsWith("#")){
+      a.href=href;
+      a.addEventListener("click",ev=>{
+        ev.preventDefault();
+        $("chatDialog")?.close();
+        navigateToSourceHash(href);
+      });
+    }else{
+      a.href=href;
+      a.target="_blank";
+      a.rel="noopener noreferrer";
+    }
+    container.append(a);
+    lastIdx=m.index+href.length;
+  }
+  if(lastIdx<text.length)container.append(document.createTextNode(text.slice(lastIdx)));
+}
+
+function stopActiveChatSubscription(){
+  if(chatMessagesUnsub){chatMessagesUnsub();chatMessagesUnsub=null;}
+}
+
+function selectActiveChat(otherUid,otherName,otherRank="mevakesh"){
+  const st=getAuth();
+  if(!st.signedIn||!otherUid||otherUid===st.user?.uid)return;
+  const chatId=CloudService.buildChatId(st.user.uid,otherUid);
+  activeChatState.chatId=chatId;
+  activeChatState.otherUid=otherUid;
+  activeChatState.otherName=stripEmojis(otherName||"לומד");
+  activeChatState.otherRank=otherRank||"mevakesh";
+  activeChatState.pickerOpen=false;
+  activeChatState.loading=true;
+  activeChatState.messages=[];
+
+  stopActiveChatSubscription();
+  CloudService.markChatAsRead(chatId);
+  chatMessagesUnsub=CloudService.subscribeChatMessages(chatId,(msgs,loaded)=>{
+    if(activeChatState.chatId!==chatId)return;
+    activeChatState.messages=msgs||[];
+    activeChatState.loading=!loaded;
+    if($("chatDialog")?.open){
+      CloudService.markChatAsRead(chatId);
+      renderChatActivePane();
+    }
+  });
+  renderChatDialog();
+}
+
+function openChatDialog(targetPeer=null){
+  const st=getAuth();
+  if(!st.signedIn){
+    showToast("יש להתחבר עם גוגל כדי להשתמש בהודעות פרטיות.");
+    return;
+  }
+  const dlg=$("chatDialog");
+  if(!dlg)return;
+  $("learnerCardDialog")?.close();
+  closeNotifDropdown();
+  if(!dlg.open)dlg.showModal();
+  if(targetPeer&&targetPeer.uid&&targetPeer.uid!==st.user.uid){
+    selectActiveChat(targetPeer.uid,targetPeer.name,targetPeer.rank);
+    return;
+  }
+  if(!activeChatState.chatId&&chatsData.items.length){
+    const first=chatsData.items[0];
+    selectActiveChat(first.otherUid,first.otherName,first.otherRank);
+    return;
+  }
+  renderChatDialog();
+}
+
+async function openChatInboxByChatId(chatId){
+  const st=getAuth();
+  if(!st.signedIn){showToast("יש להתחבר עם גוגל כדי לצפות בהודעות פרטיות.");return;}
+  const hit=chatsData.items.find(c=>c.id===chatId);
+  if(hit){
+    openChatDialog({uid:hit.otherUid,name:hit.otherName,rank:hit.otherRank});
+    return;
+  }
+  const parts=String(chatId||"").split("__");
+  const otherUid=parts.find(u=>u&&u!==st.user.uid);
+  if(otherUid){
+    const prof=await CloudService.fetchUserProfile(otherUid);
+    openChatDialog({uid:otherUid,name:prof?.displayName||"לומד",rank:prof?.rank||"mevakesh"});
+    return;
+  }
+  openChatDialog();
+}
+
+function renderChatListPane(){
+  const pane=$("chatListPane");
+  if(!pane)return;
+  pane.replaceChildren();
+
+  if(activeChatState.pickerOpen){
+    const pHead=node("div","chat-picker-head");
+    pHead.append(
+      node("strong","","בחירת לומד לשיחה חדשה"),
+      button("חזרה","text-btn",()=>{activeChatState.pickerOpen=false;renderChatDialog();})
+    );
+    pane.append(pHead);
+    const searchInp=document.createElement("input");
+    searchInp.type="search";
+    searchInp.className="chat-picker-search";
+    searchInp.placeholder="חיפוש לפי שם או כינוי...";
+    const listWrap=node("div","chat-picker-list");
+    const paintDir=q=>{
+      listWrap.replaceChildren();
+      const normQ=stripEmojis(q||"").trim().toLowerCase();
+      const matched=(activeChatState.directory||[]).filter(u=>{
+        if(!normQ)return true;
+        return u.displayName.toLowerCase().includes(normQ)||(u.nickname||"").toLowerCase().includes(normQ);
+      });
+      if(!matched.length){
+        listWrap.append(node("p","chat-empty-note","לא נמצאו לומדים תואמים."));
+        return;
+      }
+      for(const u of matched){
+        const row=button("","chat-conv-item",()=>selectActiveChat(u.uid,u.displayName,u.rank));
+        const top=node("div","chat-conv-top");
+        top.append(
+          node("strong","",u.displayName+(u.nickname?" ("+u.nickname+")":"")),
+          node("span","rank-badge rank-"+u.rank,getRankLabel(u.rank))
+        );
+        row.append(top);
+        listWrap.append(row);
+      }
+    };
+    searchInp.addEventListener("input",()=>paintDir(searchInp.value));
+    pane.append(searchInp,listWrap);
+    paintDir("");
+    return;
+  }
+
+  const items=chatsData.items||[];
+  if(!items.length){
+    const emp=node("div","chat-list-empty");
+    emp.append(
+      node("p","","עדיין אין לך שיחות פרטיות."),
+      button("פתיחת שיחה חדשה","primary",openNewChatPicker)
+    );
+    pane.append(emp);
+    return;
+  }
+
+  for(const c of items){
+    const isAct=activeChatState.chatId===c.id;
+    const row=button("","chat-conv-item"+(isAct?" is-active":"")+(c.unread>0?" has-unread":""),()=>{
+      selectActiveChat(c.otherUid,c.otherName,c.otherRank);
+    });
+    const top=node("div","chat-conv-top");
+    top.append(
+      node("strong","",c.otherName),
+      node("span","chat-conv-time",formatRelativeHebrewTime(c.lastMessageAt||c.updatedAt))
+    );
+    const bot=node("div","chat-conv-bottom");
+    bot.append(node("span","chat-conv-preview",stripEmojis(c.lastMessage||"")));
+    if(c.unread>0)bot.append(node("span","chat-conv-unread",String(c.unread)));
+    row.append(top,bot);
+    pane.append(row);
+  }
+}
+
+function renderChatActivePane(){
+  const pane=$("chatActivePane");
+  if(!pane)return;
+  const st=getAuth();
+  const shell=$("chatShell");
+  if(shell)shell.classList.toggle("has-active-chat",Boolean(activeChatState.otherUid));
+
+  if(!activeChatState.otherUid){
+    pane.replaceChildren(node("div","chat-placeholder","בחרו שיחה מהרשימה מימין או לחצו על ״שיחה חדשה״ להתחלת שיחה פרטית."));
+    return;
+  }
+
+  pane.replaceChildren();
+  const header=node("div","chat-active-head");
+  const mobileBack=button("חזרה לשיחות ←","outline chat-mobile-back",()=>{
+    stopActiveChatSubscription();
+    activeChatState.chatId="";
+    activeChatState.otherUid="";
+    renderChatDialog();
+  });
+  const peerInfo=node("div","chat-peer-info");
+  const peerBtn=button(activeChatState.otherName,"author-link",()=>{
+    $("chatDialog")?.close();
+    openLearnerCard(activeChatState.otherUid,activeChatState.otherName,activeChatState.otherRank);
+  });
+  peerInfo.append(peerBtn,node("span","rank-badge rank-"+activeChatState.otherRank,getRankLabel(activeChatState.otherRank)));
+  header.append(mobileBack,peerInfo);
+  pane.append(header);
+
+  const msgsWrap=node("div","chat-messages-list");
+  if(activeChatState.loading){
+    msgsWrap.append(node("p","chat-empty-note","טוען הודעות…"));
+  }else if(!activeChatState.messages.length){
+    msgsWrap.append(node("p","chat-empty-note","עדיין אין הודעות בשיחה זו. כתבו הודעה ראשונה למטה."));
+  }else{
+    for(const m of activeChatState.messages){
+      const isMine=m.senderUid===st.user?.uid;
+      const bubble=node("div","chat-bubble "+(isMine?"is-mine":"is-peer"));
+      const txt=node("div","chat-bubble-text");
+      appendSafeTextWithLinks(txt,m.text);
+      bubble.append(txt,node("span","chat-bubble-time",formatRelativeHebrewTime(m.createdAt)));
+      msgsWrap.append(bubble);
+    }
+  }
+  pane.append(msgsWrap);
+  setTimeout(()=>{msgsWrap.scrollTop=msgsWrap.scrollHeight;},20);
+
+  const form=node("form","chat-composer");
+  const ta=document.createElement("textarea");
+  ta.rows=2;
+  ta.maxLength=1500;
+  ta.placeholder="כתבו הודעה פרטית (טקסט או קישור, ללא אימוג׳ים)...";
+  ta.addEventListener("input",()=>{
+    const clean=stripEmojis(ta.value);
+    if(clean!==ta.value){ta.value=clean;showToast("אימוג׳ים אינם מותרים באתר והוסרו אוטומטית.");}
+  });
+  ta.addEventListener("keydown",ev=>{
+    if(ev.key==="Enter"&&!ev.shiftKey){
+      ev.preventDefault();
+      form.requestSubmit();
+    }
+  });
+  const sendBtn=node("button","primary chat-send-btn","שליחה");
+  sendBtn.type="submit";
+  form.onsubmit=async ev=>{
+    ev.preventDefault();
+    const val=stripEmojis(ta.value).trim();
+    if(!val)return;
+    sendBtn.disabled=true;
+    try{
+      await CloudService.sendPrivateMessage(activeChatState.otherUid,activeChatState.otherName,activeChatState.otherRank,val);
+      ta.value="";
+      ta.focus();
+    }catch(err){
+      showToast(err?.message||"שליחת ההודעה לא הצליחה.");
+    }finally{
+      sendBtn.disabled=false;
+    }
+  };
+  form.append(ta,sendBtn);
+  pane.append(form);
+}
+
+function renderChatDialog(){
+  renderChatListPane();
+  renderChatActivePane();
+}
+
+async function openNewChatPicker(){
+  activeChatState.pickerOpen=true;
+  activeChatState.directory=[];
+  renderChatListPane();
+  const dir=await CloudService.fetchLearnersDirectory();
+  activeChatState.directory=dir;
+  if(activeChatState.pickerOpen)renderChatListPane();
+}
+
+function checkAndOpenOnboarding(){
+  const st=getAuth();
+  const dlg=$("onboardingDialog");
+  if(!dlg)return;
+  if(st.signedIn&&st.needsNameSetup){
+    if(!dlg.open){
+      const nInp=$("onboardingName"),nickInp=$("onboardingNickname");
+      if(nInp)nInp.value="";
+      if(nickInp)nickInp.value="";
+      dlg.showModal();
+      nInp?.focus();
+    }
+  }else if(dlg.open){
+    dlg.close();
+  }
+}
 
 function getAuth(){
   return typeof CloudService!=="undefined"
     ? CloudService.getAuthState()
-    : {ready:false,authResolved:false,signedIn:false,user:null,profile:null,rankId:null,rank:null,isModerator:false,isAdmin:false,canTzarich:false,canAutoPublish:false};
+    : {ready:false,authResolved:false,signedIn:false,user:null,profile:null,rankId:null,rank:null,isModerator:false,isAdmin:false,canTzarich:false,canAutoPublish:false,needsNameSetup:false};
 }
 
 async function handleGoogleLogin(){
@@ -2305,7 +2915,11 @@ async function handleGoogleLogin(){
   try{
     const res=await CloudService.signInWithGoogle();
     if(res?.signedIn){
-      showToast("התחברת בהצלחה כ"+(res.profile?.displayName||"לומד")+" ("+getRankLabel(res.rankId)+").");
+      if(res.needsNameSetup){
+        checkAndOpenOnboarding();
+      }else{
+        showToast("התחברת בהצלחה כ"+(res.profile?.displayName||"לומד")+" ("+getRankLabel(res.rankId)+").");
+      }
     }
   }catch(err){
     showToast(err?.message||"ההתחברות לא הצליחה.");
@@ -2322,10 +2936,15 @@ function renderAuthBar(){
     return;
   }
 
+  // אייקון הודעות פרטיות (SVG) + פעמון התראות (SVG) ליד שם המשתמש
+  box.append(buildChatInboxButton(),buildNotifBellWidget());
+
   // תגית שם המשתמש (פותחת את חלונית האזור האישי וכרטיס הלומד)
   const chip=button("","auth-user-chip",()=>openLearnerCard(st.user.uid,st.profile?.displayName,st.rankId));
+  const displayLbl=stripEmojis(st.profile?.displayName||"לומד");
+  const nickLbl=stripEmojis(st.profile?.nickname||"");
   chip.append(
-    node("span","",stripEmojis(st.profile?.displayName||"לומד")),
+    node("span","",nickLbl?(displayLbl+" · "+nickLbl):displayLbl),
     node("span","rank-badge rank-"+(st.rankId||"mevakesh"),getRankLabel(st.rankId))
   );
   chip.title="פתיחת כרטיס הלומד והאזור האישי";
@@ -2342,6 +2961,9 @@ function renderAuthBar(){
   }
 
   box.append(button("יציאה","auth-logout-btn",async ()=>{
+    notifDropdownOpen=false;
+    stopActiveChatSubscription();
+    $("chatDialog")?.close();
     await CloudService.signOut();
     showToast("התנתקת מבית המדרש.");
   }));
@@ -2663,10 +3285,18 @@ function renderPersonalMessagesTab(container,activity,isPage=false){
     const directHref=entryHref(item,item.id);
     if(refLbl){
       const jump=link(refLbl+" ←",directHref,"source-jump-link");
-      jump.onclick=()=>{panelClosed=false;if(!isPage)$("learnerCardDialog")?.close();};
+      jump.onclick=ev=>{ev.preventDefault();navigateToSourceHash(directHref,isPage?"":"learnerCardDialog");};
       head.append(jump);
     }
-    card.append(head,node("p","personal-item-text",entrySnippet(item,180)));
+    const textLink=link(entrySnippet(item,180),directHref,"personal-item-text-link");
+    textLink.onclick=ev=>{ev.preventDefault();navigateToSourceHash(directHref,isPage?"":"learnerCardDialog");};
+    card.append(head,textLink);
+
+    const openFoot=node("div","received-event-foot");
+    const directBtn=link("פתיחה במקור ←",directHref,"text-btn");
+    directBtn.onclick=ev=>{ev.preventDefault();navigateToSourceHash(directHref,isPage?"":"learnerCardDialog");};
+    openFoot.append(directBtn);
+    card.append(openFoot);
 
     // אם מישהו ענה להודעה שלי — הצגת שורה קצרה (למשל "שמעון ענה") עם קישור ישיר לתשובה
     const replies=Array.isArray(item.incomingReplies)?item.incomingReplies:[];
@@ -2683,12 +3313,12 @@ function renderPersonalMessagesTab(container,activity,isPage=false){
           node("span","personal-reply-snippet",entrySnippet(r,85)),
           node("span","personal-reply-arrow","צפייה בתשובה ←")
         );
-        rRow.onclick=()=>{panelClosed=false;if(!isPage)$("learnerCardDialog")?.close();};
+        rRow.onclick=ev=>{ev.preventDefault();navigateToSourceHash(rHref,isPage?"":"learnerCardDialog");};
         repWrap.append(rRow);
       }
       if(replies.length>shownReplies.length){
         const moreLink=link("ועוד "+(replies.length-shownReplies.length)+" תגובות נוספות ←",directHref,"text-btn");
-        moreLink.onclick=()=>{panelClosed=false;if(!isPage)$("learnerCardDialog")?.close();};
+        moreLink.onclick=ev=>{ev.preventDefault();navigateToSourceHash(directHref,isPage?"":"learnerCardDialog");};
         repWrap.append(moreLink);
       }
       card.append(repWrap);
@@ -2740,14 +3370,16 @@ function renderPersonalReactionsTab(container,activity,isPage=false){
       const refLbl=formatEntryRefShort(ev.item);
       const itemLink=entryHref(ev.item,ev.item.id);
       if(refLbl){
-        const srcJump=link(refLbl,itemLink,"source-jump-link");
-        srcJump.onclick=()=>{panelClosed=false;if(!isPage)$("learnerCardDialog")?.close();};
+        const srcJump=link(refLbl+" ←",itemLink,"source-jump-link");
+        srcJump.onclick=e=>{e.preventDefault();navigateToSourceHash(itemLink,isPage?"":"learnerCardDialog");};
         head.append(srcJump);
       }
-      card.append(head,node("p","personal-item-text",entrySnippet(ev.item,150)));
+      const evTextLink=link(entrySnippet(ev.item,150),itemLink,"personal-item-text-link");
+      evTextLink.onclick=e=>{e.preventDefault();navigateToSourceHash(itemLink,isPage?"":"learnerCardDialog");};
+      card.append(head,evTextLink);
       const foot=node("div","received-event-foot");
       const directJump=link("פתיחת ההודעה המקורית ←",itemLink,"text-btn");
-      directJump.onclick=()=>{panelClosed=false;if(!isPage)$("learnerCardDialog")?.close();};
+      directJump.onclick=e=>{e.preventDefault();navigateToSourceHash(itemLink,isPage?"":"learnerCardDialog");};
       foot.append(directJump);
       card.append(foot);
       list.append(card);
@@ -2758,7 +3390,7 @@ function renderPersonalReactionsTab(container,activity,isPage=false){
   }
 }
 
-function buildPersonalAreaContent(body,{uid,name,rankId,stats,activity,myNameReqs,initialTab,onRefresh}){
+function buildPersonalAreaContent(body,{uid,name,nickname,rankId,stats,activity,myNameReqs,isPage=false,initialTab,onRefresh}){
   const st=getAuth();
   personalAreaState.uid=uid;
   personalAreaState.tab=["messages","reactions","tracker"].includes(initialTab)?initialTab:"messages";
@@ -2767,11 +3399,15 @@ function buildPersonalAreaContent(body,{uid,name,rankId,stats,activity,myNameReq
 
   const progTotals=countTrackerTotals(CloudService.getStudyProgress());
   const tabsEl=node("div","tabs personal-tabs");
-  const tabBody=node("div","personal-tab-body");
-  tabBody.id="personalTabBody";
+  const tabBody=node("div","personal-tab-body"+(isPage?" personal-page-tab-body":""));
+  tabBody.id=isPage?"personalPageTabBody":"personalTabBody";
 
   const switchTab=targetTab=>{
     personalAreaState.tab=targetTab;
+    if(isPage){
+      const nextHash="#personal/"+targetTab;
+      if(location.hash!==nextHash)history.replaceState(null,"",nextHash);
+    }
     renderPersonalTabs();
   };
 
@@ -2782,7 +3418,7 @@ function buildPersonalAreaContent(body,{uid,name,rankId,stats,activity,myNameReq
     [activity?.totalReceived||0,"סימונים שקיבלתי","","reactions"],
     [stats.chidushim||0,"חידושים שכתבתי","","messages"],
     [stats.articles||0,"מאמרים שכתבתי","","messages"],
-    [progTotals.allDone,"הספק בלוח הסימון","personalTrackerTotalStat","tracker"]
+    [progTotals.allDone,"הספק בלוח הסימון",isPage?"personalPageTrackerTotalStat":"personalTrackerTotalStat","tracker"]
   ];
   for(const [val,lbl,idKey,targetTab] of statDefs){
     const box=button("","learner-stat-box is-clickable",()=>switchTab(targetTab));
@@ -2794,8 +3430,46 @@ function buildPersonalAreaContent(body,{uid,name,rankId,stats,activity,myNameReq
   }
   body.append(grid);
 
-  // שינוי שם: למנהל ישיר, ולמשתמשים רגילים — בקשה הממתינה לאישור מנהל בית המדרש בלבד
+  // עריכת כינוי אישי (שדה נפרד nickname — ניתן לעריכה חופשית על ידי המשתמש)
+  const nickBox=node("div","name-request-box nickname-box");
+  const nickHead=node("div","name-request-head");
+  nickHead.append(
+    node("strong","","כינוי אישי"),
+    node("span","","שדה נפרד מהשם הרשמי — ניתן להוסיף או לערוך בכל עת")
+  );
+  nickBox.append(nickHead);
+  const nickForm=node("form","learner-rename-form");
+  const nickInp=document.createElement("input");
+  nickInp.type="text";
+  nickInp.maxLength=40;
+  nickInp.value=stripEmojis(nickname||"");
+  nickInp.placeholder="הוסיפו כינוי אישי (אופציונלי)...";
+  nickInp.addEventListener("input",()=>{nickInp.value=stripEmojis(nickInp.value);});
+  const nickBtn=node("button","outline","שמירת כינוי");
+  nickBtn.type="submit";
+  nickForm.onsubmit=async ev=>{
+    ev.preventDefault();
+    try{
+      const saved=await CloudService.updateOwnNickname(nickInp.value);
+      showToast(saved?"הכינוי האישי נשמר.":"הכינוי האישי הוסר.");
+      onRefresh(name,personalAreaState.tab);
+    }catch(err){
+      showToast(err?.message||"שמירת הכינוי לא הצליחה.");
+    }
+  };
+  nickForm.append(nickInp,nickBtn);
+  nickBox.append(nickForm);
+  body.append(nickBox);
+
+  // החלפת שם התצוגה הרשמי: לאחר ההרשמה מתאפשרת אך ורק דרך בקשה לאישור מנהל בית המדרש
   if(st.isAdmin){
+    const reqBox=node("div","name-request-box");
+    const titleRow=node("div","name-request-head");
+    titleRow.append(
+      node("strong","","שם תצוגה רשמי"),
+      node("span","","למשתמשים רגילים החלפת שם רשמי דורשת אישור מנהל")
+    );
+    reqBox.append(titleRow);
     const form=node("form","learner-rename-form");
     const inp=document.createElement("input");
     inp.type="text";
@@ -2816,11 +3490,19 @@ function buildPersonalAreaContent(body,{uid,name,rankId,stats,activity,myNameReq
       }
     };
     form.append(inp,saveBtn);
-    body.append(form);
+    reqBox.append(form);
+    body.append(reqBox);
   }else{
     const reqBox=node("div","name-request-box");
     const pendingReq=myNameReqs.find(r=>r.status==="pending");
     const latestReq=myNameReqs[0];
+    const titleRow=node("div","name-request-head");
+    titleRow.append(
+      node("strong","","החלפת שם תצוגה רשמי"),
+      node("span","","באישור מנהל בית המדרש בלבד")
+    );
+    reqBox.append(titleRow);
+    reqBox.append(node("p","name-rule-notice","כלל בית המדרש: לאחר בחירת השם בהרשמה, החלפת שם התצוגה הרשמי מתאפשרת רק באמצעות בקשה המאושרת על ידי מנהל בית המדרש."));
     if(pendingReq){
       const row=node("div","name-request-pending");
       row.append(
@@ -2829,12 +3511,6 @@ function buildPersonalAreaContent(body,{uid,name,rankId,stats,activity,myNameReq
       );
       reqBox.append(row);
     }else{
-      const titleRow=node("div","name-request-head");
-      titleRow.append(
-        node("strong","","בקשה לשינוי שם תצוגה"),
-        node("span","","השם מתעדכן רק לאחר אישור מנהל בית המדרש")
-      );
-      reqBox.append(titleRow);
       if(latestReq?.status==="rejected"){
         reqBox.append(node("p","name-request-note","הבקשה הקודמת לשינוי השם ל־״"+stripEmojis(latestReq.requestedName||"")+"״ לא אושרה. ניתן לשלוח בקשה חדשה."));
       }
@@ -2842,7 +3518,7 @@ function buildPersonalAreaContent(body,{uid,name,rankId,stats,activity,myNameReq
       const inp=document.createElement("input");
       inp.type="text";
       inp.maxLength=60;
-      inp.placeholder="הזינו את השם המבוקש...";
+      inp.placeholder="הזינו את השם הרשמי המבוקש...";
       inp.addEventListener("input",()=>{inp.value=stripEmojis(inp.value);});
       const reqBtn=node("button","outline","שליחת בקשה לאישור");
       reqBtn.type="submit";
@@ -2874,9 +3550,9 @@ function buildPersonalAreaContent(body,{uid,name,rankId,stats,activity,myNameReq
       tabsEl.append(b);
     }
     if(personalAreaState.tab==="messages"){
-      renderPersonalMessagesTab(tabBody,personalAreaState.activity,false);
+      renderPersonalMessagesTab(tabBody,personalAreaState.activity,isPage);
     }else if(personalAreaState.tab==="reactions"){
-      renderPersonalReactionsTab(tabBody,personalAreaState.activity,false);
+      renderPersonalReactionsTab(tabBody,personalAreaState.activity,isPage);
     }else{
       renderPersonalTrackerTab(tabBody);
     }
@@ -2884,6 +3560,85 @@ function buildPersonalAreaContent(body,{uid,name,rankId,stats,activity,myNameReq
 
   body.append(tabsEl,tabBody);
   renderPersonalTabs();
+}
+
+function personalAreaPage(initialTab="messages"){
+  const wrap=node("div","wrap personal-page-wrap");
+  const st=getAuth();
+
+  const topBar=node("div","personal-page-topbar");
+  topBar.append(
+    crumb([["דף הבית","#home"],["האזור האישי שלי"]]),
+    link("חזרה לבית המדרש ←","#home","outline personal-back-btn")
+  );
+  wrap.append(topBar);
+
+  if(!st.authResolved&&st.ready){
+    wrap.append(node("p","empty","טוען את האזור האישי שלך…"));
+    return wrap;
+  }
+
+  if(!st.signedIn){
+    const card=node("section","home-invite-card personal-guest-card");
+    card.append(
+      node("h2","","האזור האישי שלי"),
+      node("p","","התחברו עם חשבון גוגל כדי לצפות בהודעות שלכם, בסימונים התורניים שקיבלתם ובלוח הסימון האישי."),
+      (() => {
+        const row=node("div","invite-actions");
+        row.append(
+          button("התחברות עם גוגל","primary",handleGoogleLogin),
+          link("חזרה לבית המדרש ←","#home","outline")
+        );
+        return row;
+      })()
+    );
+    wrap.append(card);
+    return wrap;
+  }
+
+  const uid=st.user.uid;
+  const fallbackName=stripEmojis(st.profile?.displayName||"לומד");
+  const fallbackNick=stripEmojis(st.profile?.nickname||"");
+  const fallbackRank=st.rankId||"mevakesh";
+
+  const surface=node("section","personal-page-card");
+  surface.append(node("p","empty","טוען את נתוני האזור האישי שלך…"));
+  wrap.append(surface);
+
+  Promise.all([
+    CloudService.fetchUserProfile(uid),
+    CloudService.fetchUserActivity(uid),
+    CloudService.fetchMyNameRequests()
+  ]).then(([prof,activity,myNameReqs])=>{
+    if(lastView!=="personal")return;
+    const name=stripEmojis(prof?.displayName||fallbackName);
+    const nickname=stripEmojis(prof?.nickname??fallbackNick);
+    const rankId=prof?.rank||fallbackRank;
+    const stats=prof?.stats||{messages:0,reactions:0,chidushim:0,articles:0};
+
+    surface.replaceChildren();
+    const header=node("div","personal-page-header");
+    const titleWrap=node("div","learner-head");
+    const nameGroup=node("div","learner-name-group");
+    nameGroup.append(node("h1","personal-page-title",name));
+    if(nickname)nameGroup.append(node("span","learner-nick-pill","כינוי: "+nickname));
+    titleWrap.append(nameGroup,node("span","rank-badge rank-"+rankId,getRankLabel(rankId)));
+    header.append(titleWrap);
+    surface.append(header);
+
+    buildPersonalAreaContent(surface,{
+      uid,name,nickname,rankId,stats,
+      activity:activity||{items:[],receivedBreakdown:{},receivedEvents:[],totalReceived:0},
+      myNameReqs:Array.isArray(myNameReqs)?myNameReqs:[],
+      isPage:true,
+      initialTab,
+      onRefresh:()=>render(true)
+    });
+  }).catch(()=>{
+    surface.replaceChildren(node("p","empty","לא ניתן לטעון כרגע את הנתונים מהענן. נסו לרענן את הדף."));
+  });
+
+  return wrap;
 }
 
 async function openLearnerCard(uid,fallbackName="לומד",fallbackRank="mevakesh",initialTab="messages"){
@@ -2914,15 +3669,22 @@ async function openLearnerCard(uid,fallbackName="לומד",fallbackRank="mevakes
     myNameReqs=Array.isArray(nRes)?nRes:[];
   }
   const name=stripEmojis(prof?.displayName||fallbackName||"לומד");
+  const nickname=stripEmojis(prof?.nickname||"");
   const rankId=prof?.rank||fallbackRank||"mevakesh";
   const stats=prof?.stats||{messages:0,reactions:0,chidushim:0,articles:0};
 
   body.replaceChildren();
   const head=node("div","learner-head");
-  head.append(
-    node("h3","learner-name",name),
-    node("span","rank-badge rank-"+rankId,getRankLabel(rankId))
-  );
+  const nameGroup=node("div","learner-name-group");
+  nameGroup.append(node("h3","learner-name",name));
+  if(nickname)nameGroup.append(node("span","learner-nick-pill","כינוי: "+nickname));
+  head.append(nameGroup,node("span","rank-badge rank-"+rankId,getRankLabel(rankId)));
+
+  if(isSelf){
+    const fullLink=link("לאזור האישי ←","#personal","learner-open-full");
+    fullLink.onclick=()=>{dlg.close();};
+    head.append(fullLink);
+  }
   body.append(head);
 
   if(!isSelf){
@@ -2938,13 +3700,22 @@ async function openLearnerCard(uid,fallbackName="לומד",fallbackRank="mevakes
       grid.append(box);
     }
     body.append(grid);
+    if(st.signedIn&&uid&&uid!==st.user?.uid){
+      const msgBtn=button("","primary full learner-dm-btn",()=>{
+        dlg.close();
+        openChatDialog({uid,name,rank:rankId});
+      });
+      msgBtn.innerHTML=chatIconSvg+"<span>שלח הודעה פרטית</span>";
+      body.append(msgBtn);
+    }
     return;
   }
 
   buildPersonalAreaContent(body,{
-    uid,name,rankId,stats,
+    uid,name,nickname,rankId,stats,
     activity:activity||{items:[],receivedBreakdown:{},receivedEvents:[],totalReceived:0},
     myNameReqs,
+    isPage:false,
     initialTab,
     onRefresh:(newName,tab)=>openLearnerCard(uid,newName,rankId,tab)
   });
@@ -3731,12 +4502,16 @@ function openEditorWithRules(mode,e=null,prefill=null){
 function editNote(mode,e=null,prefill=null){
   editing={mode,e,key:currentKey(),kind:panelTab};
   $("editTitle").textContent=mode==="reply"?(panelTab==="q"?"הוספת תשובה":"הוספת תגובה"):mode==="edit"?"עריכת רשומה":panelTab==="q"?"שאלה חדשה":"הוספת חידוש או מאמר";
+  const editorDlg=$("editor");
+  if(editorDlg){
+    editorDlg.classList.toggle("editor-wide",panelTab==="h"&&mode!=="reply");
+  }
 
   const richBox=$("editRichText");
   if(mode==="edit"){
     editorFormat={
       font:ALLOWED_FONTS.has(e.format?.font)?e.format.font:"normal",
-      size:Math.max(1,Math.min(4,Number(e.format?.size)||2))
+      size:2
     };
     editorQuote=e.quote?{text:stripEmojis(e.quote.text),author:stripEmojis(e.quote.author||"")}:null;
     if(richBox){
@@ -3809,7 +4584,7 @@ $("editForm").onsubmit=async ev=>{
     subKind:(kind==="h"&&mode!=="reply")?(subChecked?subChecked.value:"chidush"):"",
     text,
     html,
-    format:{font:editorFormat.font,size:editorFormat.size},
+    format:{font:editorFormat.font,size:2},
     author:stripEmojis($("editAuthor").value).trim()||st.profile?.displayName||"לומד",
     source:stripEmojis($("editSource").value).trim(),
     quote:(editorQuote&&editorQuote.text)?{text:stripEmojis(editorQuote.text),author:stripEmojis(editorQuote.author||"")}:null
@@ -3887,11 +4662,13 @@ function render(keepScroll=false){
     active=null;focusMode=false;
     const content=info.view==="welcome"
       ? welcomePage()
-      : info.view==="tanakh"
-        ? collection()
-        : ["gemara","yerushalmi","mishnah","later"].includes(info.view)
-          ? otherCollection(info.view)
-          : home();
+      : info.view==="personal"
+        ? personalAreaPage(info.personalTab)
+        : info.view==="tanakh"
+          ? collection()
+          : ["gemara","yerushalmi","mishnah","later"].includes(info.view)
+            ? otherCollection(info.view)
+            : home();
     $("app").replaceChildren(content);
   }
   lastView=viewKey;
@@ -3931,6 +4708,7 @@ $("searchClear")?.addEventListener("click",()=>{
 });
 document.addEventListener("click",ev=>{
   if(!ev.target.closest("#searchBox"))closeSearchResults();
+  if(!ev.target.closest(".notif-wrap"))closeNotifDropdown();
   if(!ev.target.closest("#quotePopover")&&!ev.target.closest(".commentary-body"))hideQuotePopover();
 });
 document.addEventListener("mouseup",ev=>{
@@ -3970,15 +4748,13 @@ $("editFont")?.addEventListener("change",ev=>{
   }
   $("editRichText")?.focus();
 });
+$("fmtIncSize")?.addEventListener("mousedown",ev=>ev.preventDefault());
 $("fmtIncSize")?.addEventListener("click",()=>{
-  editorFormat.size=Math.min(4,editorFormat.size+1);
-  applyEditorFormatClasses();
-  $("editRichText")?.focus();
+  applyInlineFontSize(clampSizeLevel(editorFormat.size+1));
 });
+$("fmtDecSize")?.addEventListener("mousedown",ev=>ev.preventDefault());
 $("fmtDecSize")?.addEventListener("click",()=>{
-  editorFormat.size=Math.max(1,editorFormat.size-1);
-  applyEditorFormatClasses();
-  $("editRichText")?.focus();
+  applyInlineFontSize(clampSizeLevel(editorFormat.size-1));
 });
 for(const [btnId,cmd] of [["fmtBold","bold"],["fmtUnderline","underline"]]){
   const b=$(btnId);
@@ -3990,6 +4766,48 @@ for(const [btnId,cmd] of [["fmtBold","bold"],["fmtUnderline","underline"]]){
     updateToolbarActiveStates();
   });
 }
+
+/* ---------- First-Time Onboarding Name Setup & Chat Dialog Events ---------- */
+$("onboardingDialog")?.addEventListener("cancel",ev=>{
+  if(getAuth().needsNameSetup)ev.preventDefault();
+});
+$("onboardingName")?.addEventListener("input",ev=>{ev.target.value=stripEmojis(ev.target.value);});
+$("onboardingNickname")?.addEventListener("input",ev=>{ev.target.value=stripEmojis(ev.target.value);});
+$("onboardingForm")?.addEventListener("submit",async ev=>{
+  ev.preventDefault();
+  const nInp=$("onboardingName"),nickInp=$("onboardingNickname");
+  const chosen=stripEmojis(nInp?.value||"").trim();
+  const nick=stripEmojis(nickInp?.value||"").trim();
+  if(chosen.length<2){
+    showToast("נא לבחור שם תצוגה ראשוני (לפחות שתי אותיות).");
+    nInp?.focus();
+    return;
+  }
+  const btn=$("onboardingForm").querySelector('button[type="submit"]');
+  if(btn)btn.disabled=true;
+  try{
+    await CloudService.completeInitialNameSetup(chosen,nick);
+    $("onboardingDialog")?.close();
+    showToast("ברוך הבא לבית המדרש, "+chosen+"!");
+  }catch(err){
+    showToast(err?.message||"שמירת השם לא הצליחה.");
+  }finally{
+    if(btn)btn.disabled=false;
+  }
+});
+
+$("chatNewBtn")?.addEventListener("click",()=>{
+  if(activeChatState.pickerOpen){
+    activeChatState.pickerOpen=false;
+    renderChatListPane();
+  }else{
+    openNewChatPicker();
+  }
+});
+$("chatDialog")?.addEventListener("close",()=>{
+  stopActiveChatSubscription();
+  activeChatState.pickerOpen=false;
+});
 
 const richEditorEl=$("editRichText");
 if(richEditorEl){
@@ -4012,6 +4830,11 @@ if(richEditorEl){
   });
   richEditorEl.addEventListener("keyup",updateToolbarActiveStates);
   richEditorEl.addEventListener("mouseup",updateToolbarActiveStates);
+  document.addEventListener("selectionchange",()=>{
+    if($("editor")?.open&&document.activeElement===richEditorEl){
+      updateToolbarActiveStates();
+    }
+  });
 }
 
 for(const inputId of ["editAuthor","editSource","reportText","profileName"]){
@@ -4064,6 +4887,7 @@ $("acceptRulesBtn")?.addEventListener("click",()=>{
 document.addEventListener("keydown",ev=>{
   if(ev.key==="Escape"){
     hideQuotePopover();
+    closeNotifDropdown();
     const box=$("searchResults");
     if(box&&!box.hidden){closeSearchResults();return;}
     if(focusMode&&!document.querySelector("dialog[open]")){exitFocusMode();}
@@ -4075,10 +4899,11 @@ if(typeof CloudService!=="undefined"){
   CloudService.init();
   CloudService.onAuthChange(()=>{
     renderAuthBar();
+    checkAndOpenOnboarding();
     if(active?.view==="read"){
       updateReaderProgressButtons();
       if(panelTab==="q"||panelTab==="h")updatePanel();
-    }else if(lastView==="welcome"||lastView==="home"){
+    }else if(lastView==="welcome"||lastView==="home"||lastView==="personal"){
       render(true);
     }
   });
@@ -4088,9 +4913,26 @@ if(typeof CloudService!=="undefined"){
     const totalStr=String(countTrackerTotals(prog).allDone);
     const statEl=$("personalTrackerTotalStat");
     if(statEl)statEl.textContent=totalStr;
+    const pageStatEl=$("personalPageTrackerTotalStat");
+    if(pageStatEl)pageStatEl.textContent=totalStr;
     if($("learnerCardDialog")?.open&&personalAreaState.tab==="tracker"){
       const tb=$("personalTabBody");
       if(tb)renderPersonalTrackerTab(tb);
+    }
+    if(lastView==="personal"&&personalAreaState.tab==="tracker"){
+      const ptb=$("personalPageTabBody");
+      if(ptb)renderPersonalTrackerTab(ptb);
+    }
+  });
+  CloudService.onNotificationsChange(data=>{
+    notificationsData=data;
+    renderAuthBar();
+  });
+  CloudService.onChatsChange(data=>{
+    chatsData=data;
+    renderAuthBar();
+    if($("chatDialog")?.open){
+      renderChatListPane();
     }
   });
   CloudService.onPendingChange(data=>{

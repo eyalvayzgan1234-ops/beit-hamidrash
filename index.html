@@ -60,12 +60,15 @@
             <option value="stam">ספר תורה</option>
             <option value="rashi">כתב רש״י</option>
           </select>
-          <button id="fmtIncSize" type="button" class="format-btn" title="הגדל גופן">הגדל גופן</button>
-          <button id="fmtDecSize" type="button" class="format-btn" title="הקטן גופן">הקטן גופן</button>
+          <div class="format-size-group" role="group" aria-label="גודל גופן ברמות 1 עד 3">
+            <button id="fmtDecSize" type="button" class="format-btn" title="הקטן גופן">הקטן גופן</button>
+            <span id="fmtSizeBadge" class="format-size-badge" aria-live="polite" title="רמת גודל גופן (1 קטן · 2 רגיל · 3 גדול)">2</span>
+            <button id="fmtIncSize" type="button" class="format-btn" title="הגדל גופן">הגדל גופן</button>
+          </div>
           <button id="fmtBold" type="button" class="format-btn" title="הדגשה">הדגשה</button>
           <button id="fmtUnderline" type="button" class="format-btn" title="קו תחתון">קו תחתון</button>
         </div>
-        <div id="editRichText" class="rich-editor font-normal size-2" contenteditable="true" role="textbox" aria-multiline="true" aria-label="תוכן" data-placeholder="כתבו כאן..."></div>
+        <div id="editRichText" class="rich-editor font-normal" contenteditable="true" role="textbox" aria-multiline="true" aria-label="תוכן" data-placeholder="כתבו כאן..."></div>
       </div>
       <label>שם הכותב<input id="editAuthor" placeholder="שם או כינוי"></label>
       <label>מראה מקום, אם יש<input id="editSource" placeholder="למשל רש״י לבראשית א׳, א׳"></label>
@@ -105,6 +108,29 @@
       <li><strong>מתי להעביר ל״צריך עיון״:</strong> כל שאלה נפתחת כשאלה רגילה; קושיה שנשארה פתוחה וקשה אפשר להעביר ל״צריך עיון״, וכשמגיעה תשובה מיישבת לוחצים על ״יישבת לי״.</li>
     </ul>
     <button id="acceptRulesBtn" class="primary full" type="button">קראתי והבנתי, ממשיכים לכתוב</button>
+  </dialog>
+  <dialog id="onboardingDialog">
+    <form id="onboardingForm">
+      <div class="dialog-head"><h2>בחירת שם תצוגה לבית המדרש</h2></div>
+      <p class="rules-intro">ברוכים הבאים! בחרו כיצד שמכם הרשמי יוצג בבית המדרש (המערכת אינה לוקחת את שמכם אוטומטית מהמייל).</p>
+      <label>שם תצוגה רשמי (חובה)<input id="onboardingName" type="text" required minlength="2" maxlength="60" placeholder="למשל: אברהם כהן" autocomplete="off"></label>
+      <label>כינוי אישי (לא חובה — ניתן לערוך בכל עת)<input id="onboardingNickname" type="text" maxlength="40" placeholder="למשל: חברותא לבוקר" autocomplete="off"></label>
+      <p class="form-note onboarding-rule-note">שימו לב: לאחר ההרשמה, שינוי שם התצוגה הרשמי מתאפשר אך ורק באמצעות בקשה לאישור מנהל בית המדרש. את הכינוי האישי תוכלו לערוך בעצמכם בכל עת.</p>
+      <button class="primary full" type="submit">שמירה וכניסה לבית המדרש</button>
+    </form>
+  </dialog>
+  <dialog id="chatDialog" class="chat-dialog">
+    <div class="dialog-head chat-dialog-head">
+      <h2>הודעות פרטיות</h2>
+      <div class="chat-head-actions">
+        <button id="chatNewBtn" type="button" class="outline chat-new-btn">שיחה חדשה</button>
+        <button type="button" class="close" data-close="chatDialog" aria-label="סגירה">×</button>
+      </div>
+    </div>
+    <div id="chatShell" class="chat-shell">
+      <aside id="chatListPane" class="chat-list-pane" aria-label="רשימת שיחות"></aside>
+      <section id="chatActivePane" class="chat-active-pane" aria-label="השיחה הפעילה"></section>
+    </div>
   </dialog>
   <div id="quotePopover" class="quote-popover" hidden>
     <button id="quoteAskBtn" type="button">שאל על הציטוט הזה</button>
