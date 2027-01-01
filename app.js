@@ -2512,13 +2512,26 @@ function openReportDialog(contextLabel,meta={}){
 
 /* ---------- First-Time Beit Midrash Rules ("כללי בית המדרש") ---------- */
 const RULES_KEY="bm-rules-accepted-v1";
+const RULES_DATE_KEY="bm-rules-accepted-at-v1";
 let pendingAfterRules=null;
+function openRulesDialogModal(isGate=false){
+  const dlg=$("rulesDialog");
+  const btn=$("acceptRulesBtn");
+  if(!dlg)return;
+  if(btn){
+    btn.textContent=isGate?"קראתי והבנתי, ממשיכים לכתוב":"סגירה";
+  }
+  if(!dlg.open)dlg.showModal();
+}
 function ensureRulesBeforePost(actionFn){
-  let accepted=false;
-  try{accepted=localStorage.getItem(RULES_KEY)==="1";}catch{}
+  const st=getAuth();
+  let accepted=Boolean(st.profile?.rulesAccepted);
+  if(!accepted){
+    try{accepted=localStorage.getItem(RULES_KEY)==="1";}catch{}
+  }
   if(accepted){actionFn();return;}
   pendingAfterRules=actionFn;
-  $("rulesDialog").showModal();
+  openRulesDialogModal(true);
 }
 
 /* ---------- Smart Quote Selection from Commentary ---------- */
@@ -4226,15 +4239,26 @@ async function openNewChatPicker(){
   if(activeChatState.pickerOpen)renderChatListPane();
 }
 
+function syncOnboardingSubmitState(){
+  const nInp=$("onboardingName");
+  const agreeChk=$("onboardingAgree");
+  const btn=$("onboardingSubmitBtn");
+  if(!btn)return;
+  const val=stripEmojis(nInp?.value||"").trim();
+  const ready=val.length>=2&&Boolean(agreeChk?.checked);
+  btn.disabled=!ready;
+}
+
 function checkAndOpenOnboarding(){
   const st=getAuth();
   const dlg=$("onboardingDialog");
   if(!dlg)return;
   if(st.signedIn&&st.needsNameSetup){
     if(!dlg.open){
-      const nInp=$("onboardingName"),nickInp=$("onboardingNickname");
+      const nInp=$("onboardingName"),agreeChk=$("onboardingAgree");
       if(nInp)nInp.value="";
-      if(nickInp)nickInp.value="";
+      if(agreeChk)agreeChk.checked=false;
+      syncOnboardingSubmitState();
       dlg.showModal();
       nInp?.focus();
     }
@@ -7195,32 +7219,48 @@ for(const [btnId,cmd] of [["fmtBold","bold"],["fmtUnderline","underline"]]){
   });
 }
 
-/* ---------- First-Time Onboarding Name Setup & Chat Dialog Events ---------- */
+/* ---------- First-Time Onboarding Name & Rules Setup + Chat Dialog Events ---------- */
 $("onboardingDialog")?.addEventListener("cancel",ev=>{
   if(getAuth().needsNameSetup)ev.preventDefault();
 });
-$("onboardingName")?.addEventListener("input",ev=>{ev.target.value=stripEmojis(ev.target.value);});
-$("onboardingNickname")?.addEventListener("input",ev=>{ev.target.value=stripEmojis(ev.target.value);});
+$("onboardingName")?.addEventListener("input",ev=>{
+  const clean=stripEmojis(ev.target.value);
+  if(clean!==ev.target.value)ev.target.value=clean;
+  syncOnboardingSubmitState();
+});
+$("onboardingAgree")?.addEventListener("change",()=>{
+  syncOnboardingSubmitState();
+});
 $("onboardingForm")?.addEventListener("submit",async ev=>{
   ev.preventDefault();
-  const nInp=$("onboardingName"),nickInp=$("onboardingNickname");
+  const nInp=$("onboardingName");
+  const agreeChk=$("onboardingAgree");
   const chosen=stripEmojis(nInp?.value||"").trim();
-  const nick=stripEmojis(nickInp?.value||"").trim();
   if(chosen.length<2){
-    showToast("נא לבחור שם תצוגה ראשוני (לפחות שתי אותיות).");
+    showToast("נא לבחור שם או כינוי תורני (לפחות שתי אותיות).");
     nInp?.focus();
+    syncOnboardingSubmitState();
     return;
   }
-  const btn=$("onboardingForm").querySelector('button[type="submit"]');
+  if(!agreeChk?.checked){
+    showToast("יש לסמן אישור לכללי בית המדרש לפני הכניסה.");
+    agreeChk?.focus();
+    syncOnboardingSubmitState();
+    return;
+  }
+  const btn=$("onboardingSubmitBtn")||$("onboardingForm").querySelector('button[type="submit"]');
   if(btn)btn.disabled=true;
   try{
-    await CloudService.completeInitialNameSetup(chosen,nick);
+    await CloudService.completeInitialNameSetup(chosen,chosen,true);
+    try{
+      localStorage.setItem(RULES_KEY,"1");
+      localStorage.setItem(RULES_DATE_KEY,new Date().toISOString());
+    }catch{}
     $("onboardingDialog")?.close();
-    showToast("ברוך הבא לבית המדרש, "+(nick||chosen)+"!");
+    showToast("ברוך הבא לבית המדרש, "+chosen+"!");
   }catch(err){
-    showToast(err?.message||"שמירת השם לא הצליחה.");
-  }finally{
-    if(btn)btn.disabled=false;
+    showToast(err?.message||"שמירת הפרטים לא הצליחה.");
+    syncOnboardingSubmitState();
   }
 });
 
@@ -7304,8 +7344,18 @@ $("reportForm")?.addEventListener("submit",async ev=>{
   }
 });
 
+$("openRulesMenuBtn")?.addEventListener("click",()=>{
+  pendingAfterRules=null;
+  openRulesDialogModal(false);
+});
+
 $("acceptRulesBtn")?.addEventListener("click",()=>{
-  try{localStorage.setItem(RULES_KEY,"1");}catch{}
+  if(typeof pendingAfterRules==="function"){
+    try{
+      localStorage.setItem(RULES_KEY,"1");
+      localStorage.setItem(RULES_DATE_KEY,new Date().toISOString());
+    }catch{}
+  }
   $("rulesDialog").close();
   const fn=pendingAfterRules;
   pendingAfterRules=null;

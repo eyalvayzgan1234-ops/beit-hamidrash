@@ -119,6 +119,15 @@ select:focus-visible {
   text-decoration: underline;
 }
 
+.rules-nav-btn {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  font-family: inherit;
+  cursor: pointer;
+}
+
 .library-menu {
   display: flex;
   align-items: center;
@@ -1948,9 +1957,12 @@ button:disabled {
 }
 
 /* Beit Midrash Rules & Report Dialogs */
-#reportDialog,
-#rulesDialog {
+#reportDialog {
   width: min(480px, 94vw);
+}
+
+#rulesDialog {
+  width: min(580px, 94vw);
 }
 
 #reportDialog label {
@@ -1964,6 +1976,7 @@ button:disabled {
   font-size: 14.5px;
   color: var(--muted);
   margin: 0 0 14px;
+  line-height: 1.6;
 }
 
 .rules-list {
@@ -1978,6 +1991,51 @@ button:disabled {
 
 .rules-list strong {
   color: var(--primary);
+}
+
+.rules-sections {
+  margin: 0 0 16px;
+  padding: 0;
+  list-style: none;
+  counter-reset: rules-sec;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.rules-section-item {
+  counter-increment: rules-sec;
+  position: relative;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-right: 3px solid var(--gold);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+
+.rules-section-item strong {
+  display: block;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--primary);
+  margin-bottom: 4px;
+}
+
+.rules-section-item strong::before {
+  content: counter(rules-sec) ". ";
+  color: var(--gold);
+}
+
+.rules-section-item p {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--ink);
+}
+
+.rules-section-item b {
+  color: var(--primary);
+  font-weight: 700;
 }
 
 .reply-footer {
@@ -3239,14 +3297,65 @@ dialog::backdrop {
 }
 
 #onboardingDialog {
-  width: min(500px, 94vw);
+  width: min(600px, 94vw);
+  max-height: 92vh;
+  overflow-y: auto;
 }
 
-#onboardingDialog label {
+#onboardingDialog .onboarding-name-field {
   display: block;
   font-size: 14px;
   font-weight: 700;
-  margin: 12px 0;
+  margin: 10px 0 14px;
+}
+
+#onboardingDialog .onboarding-name-field span {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--primary);
+}
+
+.onboarding-rules-box {
+  max-height: min(42vh, 330px);
+  overflow-y: auto;
+  padding-left: 4px;
+  margin: 0 0 14px;
+}
+
+.onboarding-rules-box .rules-sections {
+  margin-bottom: 0;
+}
+
+.onboarding-agree-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  background: var(--gold-soft);
+  border: 1px solid rgba(180, 138, 62, 0.42);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin: 0 0 14px;
+  cursor: pointer;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--ink);
+}
+
+.onboarding-agree-row input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  margin: 2px 0 0;
+  padding: 0;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+
+#onboardingSubmitBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  filter: grayscale(0.2);
 }
 
 .onboarding-rule-note {
@@ -7491,10 +7600,22 @@ dialog.chat-dialog[open] {
 :root[data-theme="night"] .status-tag.kind-article,
 :root[data-theme="night"] .personal-react-pill,
 :root[data-theme="night"] .name-rule-notice,
-:root[data-theme="night"] .onboarding-rule-note {
+:root[data-theme="night"] .onboarding-rule-note,
+:root[data-theme="night"] .onboarding-agree-row {
   background: var(--gold-soft);
   color: var(--gold-light);
   border-color: rgba(207, 162, 82, 0.5);
+}
+
+:root[data-theme="night"] .rules-section-item {
+  background: rgba(255, 255, 255, 0.03);
+  border-color: var(--line);
+  border-right-color: var(--gold);
+}
+
+:root[data-theme="night"] .rules-section-item strong,
+:root[data-theme="night"] .rules-section-item b {
+  color: var(--gold-light);
 }
 
 :root[data-theme="night"] .status-tag.approved-tag {

@@ -103,7 +103,8 @@ const CloudService = (() => {
       isAdmin: Boolean(rank?.canAdmin),
       canTzarich: Boolean(rank?.canTzarich),
       canAutoPublish: Boolean(rank?.canAutoPublish),
-      needsNameSetup: Boolean(currentUser && currentProfile?.needsNameSetup)
+      needsNameSetup: Boolean(currentUser && currentProfile?.needsNameSetup),
+      rulesAccepted: Boolean(currentUser && currentProfile?.rulesAccepted)
     };
   }
 
@@ -141,12 +142,13 @@ const CloudService = (() => {
     try {
       const snap = await ref.get();
       if (!snap.exists) {
-        // בהרשמה ראשונה לא לוקחים אוטומטית את השם מהמייל — מסמנים בחירת שם ראשוני למשתמש
+        // בהרשמה ראשונה לא לוקחים אוטומטית את השם מהמייל — מסמנים בחירת שם/כינוי ואישור כללי בית המדרש
         const docData = {
           uid: fbUser.uid,
           displayName: "לומד חדש",
           nickname: "",
           needsNameSetup: true,
+          rulesAccepted: false,
           rank: isOwner ? "admin" : "mevakesh",
           stats: defaultStats(),
           createdAt: firebase.firestore.FieldValue.serverTimestamp(),
@@ -190,6 +192,8 @@ const CloudService = (() => {
         displayName: existing.displayName || "לומד",
         nickname: existing.nickname || "",
         needsNameSetup: Boolean(existing.needsNameSetup),
+        rulesAccepted: Boolean(existing.rulesAccepted),
+        rulesAcceptedAt: existing.rulesAcceptedAt || null,
         rank: isOwner ? "admin" : (existing.rank || "mevakesh"),
         stats: { ...defaultStats(), ...(existing.stats || {}) }
       };
@@ -199,6 +203,8 @@ const CloudService = (() => {
         displayName: "לומד",
         nickname: "",
         needsNameSetup: false,
+        rulesAccepted: false,
+        rulesAcceptedAt: null,
         rank: isOwner ? "admin" : "mevakesh",
         stats: defaultStats()
       };
@@ -342,6 +348,8 @@ const CloudService = (() => {
           displayName: d.displayName || currentProfile?.displayName || "לומד",
           nickname: d.nickname || "",
           needsNameSetup: Boolean(d.needsNameSetup),
+          rulesAccepted: Boolean(d.rulesAccepted),
+          rulesAcceptedAt: d.rulesAcceptedAt || null,
           rank: isAdminEmail(fbUser.email) ? "admin" : (d.rank || "mevakesh"),
           stats: { ...defaultStats(), ...(d.stats || {}) }
         };
@@ -1728,26 +1736,52 @@ const CloudService = (() => {
     }
   }
 
-  async function completeInitialNameSetup(chosenName, nickname = "") {
+  async function completeInitialNameSetup(chosenName, nickname = "", rulesAccepted = true) {
     const st = getAuthState();
     if (!isReady() || !st.signedIn) throw new Error("יש להתחבר עם גוגל.");
-    const cleanedName = cleanName(chosenName, "");
+    const cleanedName = cleanName(chosenName, "").slice(0, 40);
     if (!cleanedName || cleanedName.length < 2) {
-      throw new Error("נא לבחור שם תצוגה ראשוני (לפחות שתי אותיות).");
+      throw new Error("נא לבחור שם או כינוי תורני (לפחות שתי אותיות).");
     }
-    const cleanedNick = cleanName(nickname, "").slice(0, 40);
-    await db.collection("users").doc(st.user.uid).update({
-      displayName: cleanedName,
-      nickname: cleanedNick,
-      needsNameSetup: false,
-      updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-    });
+    if (!rulesAccepted) {
+      throw new Error("יש לאשר את כללי בית המדרש לפני הכניסה.");
+    }
+    const cleanedNick = cleanName(nickname || cleanedName, cleanedName).slice(0, 40);
+    const nowTs = firebase.firestore.FieldValue.serverTimestamp();
+    const userRef = db.collection("users").doc(st.user.uid);
+    let rulesSavedInCloud = true;
+    try {
+      await userRef.update({
+        displayName: cleanedName,
+        nickname: cleanedNick,
+        needsNameSetup: false,
+        rulesAccepted: true,
+        rulesAcceptedAt: nowTs,
+        updatedAt: nowTs
+      });
+    } catch (err) {
+      // נפילה בטוחה אם כללי Firestore טרם פורסמו עם שדות אישור הכללים
+      if (err && (err.code === "permission-denied" || /permission/i.test(String(err.message || "")))) {
+        rulesSavedInCloud = false;
+        await userRef.update({
+          displayName: cleanedName,
+          nickname: cleanedNick,
+          needsNameSetup: false,
+          updatedAt: nowTs
+        });
+      } else {
+        throw err;
+      }
+    }
     try {
       await db.collection("users_private").doc(st.user.uid).set({
         displayName: cleanedName,
-        updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+        rulesAccepted: true,
+        rulesAcceptedAt: nowTs,
+        updatedAt: nowTs
       }, { merge: true });
     } catch {}
+    return { saved: true, rulesSavedInCloud };
   }
 
   async function updateOwnIdentity({ displayName, nickname }) {

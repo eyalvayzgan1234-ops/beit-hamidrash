@@ -30,6 +30,7 @@
         <a class="home-link" href="#home">דף הבית</a>
         <button id="themeToggleBtn" class="theme-toggle-btn" type="button" aria-label="מעבר למצב לילה חמים" title="מצב לילה חמים"></button>
         <a class="home-link" href="#welcome">על האתר</a>
+        <button id="openRulesMenuBtn" class="home-link rules-nav-btn" type="button">כללי המקום</button>
         <button id="libraryMenu" class="library-menu" aria-label="פתיחת בחירת מקור" title="בחירת מקור אחר"><span>ספרייה</span><b aria-hidden="true">···</b></button>
         <div id="authArea" class="auth-area"></div>
       </div>
@@ -107,22 +108,60 @@
   </dialog>
   <dialog id="rulesDialog">
     <div class="dialog-head"><h2>כללי בית המדרש</h2><button type="button" class="close" data-close="rulesDialog" aria-label="סגירה">×</button></div>
-    <p class="rules-intro">רגע לפני שכותבים בפעם הראשונה — שלושה כללים קצרים ששומרים על אווירת הלימוד של כולנו:</p>
-    <ul class="rules-list">
-      <li><strong>כבוד הדדי ולשון נקייה:</strong> כותבים מתוך אהבת תורה וכבוד לכל לומד ולמפרשים, גם כשחולקים או מקשים.</li>
-      <li><strong>חידוש מול מאמר:</strong> ״חידוש״ הוא רעיון או הערה ממוקדת על הקטע; ״מאמר״ מתאים לעיון רחב ומסודר יותר.</li>
-      <li><strong>מתי להעביר ל״צריך עיון״:</strong> כל שאלה נפתחת כשאלה רגילה; קושיה שנשארה פתוחה וקשה אפשר להעביר ל״צריך עיון״, וכשמגיעה תשובה מיישבת לוחצים על ״יישבת לי״.</li>
-    </ul>
-    <button id="acceptRulesBtn" class="primary full" type="button">קראתי והבנתי, ממשיכים לכתוב</button>
+    <p class="rules-intro">כללי היסוד השומרים על אווירת לימוד מכובדת, נקייה ופורה בבית המדרש:</p>
+    <ol class="rules-sections">
+      <li class="rules-section-item">
+        <strong>כבוד התורה ודרך ארץ</strong>
+        <p>שיח נקי, לשון תורנית, דיון ענייני ומכובד גם כשחולקים או מקשים — מתוך אהבת תורה וכבוד לכל לומד ולמפרשים.</p>
+      </li>
+      <li class="rules-section-item">
+        <strong>סדר הדרגות</strong>
+        <p><b>מבקש תורה</b> — דרגת פתיחה שבה כל פרסום ממתין לאישור מנהל; <b>אברך</b> — לאחר אישור מנהל, כתיבה חופשית בבית המדרש; <b>משיב</b> — לומדים ותיקים המסייעים ביישוב קושיות והכוונת הדיון.</p>
+      </li>
+      <li class="rules-section-item">
+        <strong>כללי כתיבה ופרסום</strong>
+        <p>ללא תוכן זר או פרסומים שאינם מענייני הלימוד, שיוך כל שאלה, תשובה או חידוש למקור המתאים, והערות אישיות פרטיות שנשמרות עבורך בלבד.</p>
+      </li>
+      <li class="rules-section-item">
+        <strong>סדר ופיקוח</strong>
+        <p>למנהל בית המדרש סמכות לאשר פרסומים, להעביר סוגיות ל״צריך עיון״, לטפל בבקשות מחיקה ולשמור על כינוי מכובד. לאחר ההרשמה, שינוי שם או כינוי מתאפשר בבקשה לאישור מנהל מתוך האזור האישי.</p>
+      </li>
+    </ol>
+    <button id="acceptRulesBtn" class="primary full" type="button">סגירה</button>
   </dialog>
   <dialog id="onboardingDialog">
     <form id="onboardingForm">
-      <div class="dialog-head"><h2>בחירת שם לבית המדרש</h2></div>
-      <p class="rules-intro">ברוכים הבאים! בחרו את שמכם לבית המדרש (המערכת אינה לוקחת את שמכם אוטומטית מהמייל). ניתן להוסיף גם כינוי — אם תזינו כינוי, הוא השם שיוצג באתר.</p>
-      <label>שם רשמי (חובה)<input id="onboardingName" type="text" required minlength="2" maxlength="60" placeholder="למשל: אברהם כהן" autocomplete="off"></label>
-      <label>כינוי לתצוגה באתר (לא חובה)<input id="onboardingNickname" type="text" maxlength="40" placeholder="אם יוזן, יוצג ככינוי שלך באתר" autocomplete="off"></label>
-      <p class="form-note onboarding-rule-note">שימו לב: לאחר ההרשמה, שינוי השם הרשמי או הכינוי ננעלים לעריכה ישירה ומתאפשרים אך ורק דרך בקשה לאישור מנהל בית המדרש מתוך האזור האישי.</p>
-      <button class="primary full" type="submit">שמירה וכניסה לבית המדרש</button>
+      <div class="dialog-head"><h2>ברוכים הבאים לבית המדרש</h2></div>
+      <p class="rules-intro">רגע לפני שנכנסים ללמוד יחד — בחרו שם או כינוי תורני ואשרו את כללי בית המדרש.</p>
+      <label class="onboarding-name-field">
+        <span>שם / כינוי תורני (מוצג ליד כל פרסום)</span>
+        <input id="onboardingName" type="text" required minlength="2" maxlength="40" placeholder="למשל: אברהם כהן / יוסי לוי" autocomplete="off">
+      </label>
+      <div class="onboarding-rules-box" aria-label="כללי בית המדרש">
+        <ol class="rules-sections">
+          <li class="rules-section-item">
+            <strong>כבוד התורה ודרך ארץ</strong>
+            <p>שיח נקי, לשון תורנית, דיון ענייני ומכובד גם כשחולקים או מקשים — מתוך אהבת תורה וכבוד לכל לומד ולמפרשים.</p>
+          </li>
+          <li class="rules-section-item">
+            <strong>סדר הדרגות</strong>
+            <p><b>מבקש תורה</b> (דרגת פתיחה, כל פרסום ממתין לאישור מנהל), <b>אברך</b> (לאחר אישור מנהל — כתיבה חופשית בבית המדרש), ו<b>משיב</b> (לומדים ותיקים המסייעים ביישוב קושיות והכוונת הדיון).</p>
+          </li>
+          <li class="rules-section-item">
+            <strong>כללי כתיבה ופרסום</strong>
+            <p>ללא תוכן זר או פרסומים, שיוך למקור המתאים, והערות אישיות פרטיות הנשמרות עבורך בלבד.</p>
+          </li>
+          <li class="rules-section-item">
+            <strong>סדר ופיקוח</strong>
+            <p>סמכות המנהל לאשר פרסומים, להעביר ל״צריך עיון״, לטפל בבקשות מחיקה ולשמור על כינוי מכובד (שינוי כינוי לאחר ההרשמה מתבצע בבקשה לאישור מנהל מהאזור האישי).</p>
+          </li>
+        </ol>
+      </div>
+      <label class="onboarding-agree-row">
+        <input id="onboardingAgree" type="checkbox">
+        <span>קראתי את כללי בית המדרש ואני מתחייב/ת לנהוג על פיהם</span>
+      </label>
+      <button id="onboardingSubmitBtn" class="primary full" type="submit" disabled>אישור הכללים וכניסה לבית המדרש</button>
     </form>
   </dialog>
   <dialog id="chatDialog" class="chat-dialog">

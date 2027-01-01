@@ -64,16 +64,17 @@ service cloud.firestore {
           && request.resource.data.displayName.size() > 0
           && request.resource.data.displayName.size() <= 60
           && (!('nickname' in request.resource.data) || (request.resource.data.nickname is string && request.resource.data.nickname.size() <= 40)))
-        /* בחירת שם תצוגה וכינוי ראשוני (חד-פעמית בהרשמה בלבד; לאחר מכן ננעל לאישור מנהל) */
+        /* בחירת שם/כינוי תורני ואישור כללי בית המדרש (חד-פעמית בהרשמה בלבד; לאחר מכן השם והכינוי ננעלים לאישור מנהל) */
         || (request.auth.uid == uid
           && resource.data.needsNameSetup == true
           && request.resource.data.needsNameSetup == false
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'nickname', 'needsNameSetup', 'updatedAt'])
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'nickname', 'needsNameSetup', 'rulesAccepted', 'rulesAcceptedAt', 'updatedAt'])
           && request.resource.data.displayName is string
           && request.resource.data.displayName.size() >= 2
           && request.resource.data.displayName.size() <= 60
           && request.resource.data.nickname is string
-          && request.resource.data.nickname.size() <= 40)
+          && request.resource.data.nickname.size() <= 40
+          && (!('rulesAccepted' in request.resource.data) || request.resource.data.rulesAccepted == true))
         /* המשתמש עצמו יכול לעדכן סטטיסטיקות בלבד (לעולם לא לשנות לעצמו דרגה, שם או כינוי ישירות לאחר ההרשמה) */
         || (request.auth.uid == uid
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stats', 'updatedAt'])
