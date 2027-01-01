@@ -2514,12 +2514,24 @@ function openReportDialog(contextLabel,meta={}){
 const RULES_KEY="bm-rules-accepted-v1";
 const RULES_DATE_KEY="bm-rules-accepted-at-v1";
 let pendingAfterRules=null;
+function hydrateSharedRulesContent(){
+  const tpl=$("bmRulesTemplate");
+  if(!tpl||!tpl.content)return;
+  for(const hostId of ["rulesDialogContent","onboardingRulesContent"]){
+    const host=$(hostId);
+    if(host&&!host.childElementCount){
+      host.append(tpl.content.cloneNode(true));
+    }
+  }
+}
 function openRulesDialogModal(isGate=false){
+  hydrateSharedRulesContent();
   const dlg=$("rulesDialog");
   const btn=$("acceptRulesBtn");
   if(!dlg)return;
   if(btn){
     btn.textContent=isGate?"קראתי והבנתי, ממשיכים לכתוב":"סגירה";
+    btn.className=isGate?"primary full":"outline full";
   }
   if(!dlg.open)dlg.showModal();
 }
@@ -4254,6 +4266,7 @@ function checkAndOpenOnboarding(){
   const dlg=$("onboardingDialog");
   if(!dlg)return;
   if(st.signedIn&&st.needsNameSetup){
+    hydrateSharedRulesContent();
     if(!dlg.open){
       const nInp=$("onboardingName"),agreeChk=$("onboardingAgree");
       if(nInp)nInp.value="";
@@ -5194,7 +5207,14 @@ function buildPersonalAreaContent(body,{uid,name,nickname,rankId,stats,activity,
     grid.append(box);
   }
 
-  body.append(grid,tabBody);
+  const personalFooter=node("div","personal-area-footer");
+  const rulesBtn=button("כללי המקום","text-btn personal-rules-btn",()=>{
+    pendingAfterRules=null;
+    openRulesDialogModal(false);
+  });
+  personalFooter.append(rulesBtn);
+
+  body.append(grid,tabBody,personalFooter);
   renderActiveSection();
 }
 
@@ -7454,6 +7474,7 @@ if(typeof CloudService!=="undefined"){
     }
   });
 }
+hydrateSharedRulesContent();
 renderAuthBar();
 initializeWelcome();
 render();

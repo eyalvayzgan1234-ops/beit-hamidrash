@@ -1961,8 +1961,12 @@ button:disabled {
   width: min(480px, 94vw);
 }
 
-#rulesDialog {
-  width: min(580px, 94vw);
+#rulesDialog,
+#onboardingDialog,
+.rules-unified-dialog {
+  width: min(600px, 94vw);
+  max-height: 92vh;
+  overflow-y: auto;
 }
 
 #reportDialog label {
@@ -2036,6 +2040,36 @@ button:disabled {
 .rules-section-item b {
   color: var(--primary);
   font-weight: 700;
+}
+
+.rules-ranks-list {
+  margin: 4px 0 0;
+  padding: 0 18px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--ink);
+}
+
+.rules-ranks-list li::marker {
+  color: var(--gold);
+}
+
+.personal-area-footer {
+  margin-top: 18px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  justify-content: flex-start;
+  align-items: center;
+}
+
+.personal-rules-btn {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--primary);
 }
 
 .reply-footer {
