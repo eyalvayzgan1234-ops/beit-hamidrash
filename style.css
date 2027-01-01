@@ -3326,6 +3326,28 @@ dialog::backdrop {
   margin-bottom: 0;
 }
 
+.onboarding-system-note {
+  background: #FCF7EB;
+  border: 1px solid rgba(180, 138, 62, 0.45);
+  border-right: 4px solid var(--primary);
+  border-radius: 10px;
+  padding: 11px 14px;
+  margin: 0 0 12px;
+}
+
+.onboarding-system-note p {
+  margin: 0;
+  font-family: "Frank Ruhl Libre", "David Libre", Georgia, serif;
+  font-size: 14.5px;
+  line-height: 1.65;
+  color: var(--ink);
+}
+
+.onboarding-system-note strong {
+  color: var(--primary);
+  font-weight: 700;
+}
+
 .onboarding-agree-row {
   display: flex;
   align-items: flex-start;
@@ -7615,6 +7637,20 @@ dialog.chat-dialog[open] {
 
 :root[data-theme="night"] .rules-section-item strong,
 :root[data-theme="night"] .rules-section-item b {
+  color: var(--gold-light);
+}
+
+:root[data-theme="night"] .onboarding-system-note {
+  background: rgba(180, 138, 62, 0.13);
+  border-color: rgba(207, 162, 82, 0.45);
+  border-right-color: var(--gold-light);
+}
+
+:root[data-theme="night"] .onboarding-system-note p {
+  color: var(--ink);
+}
+
+:root[data-theme="night"] .onboarding-system-note strong {
   color: var(--gold-light);
 }
 
